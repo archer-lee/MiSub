@@ -862,8 +862,9 @@ describe('handleMisubRequest regression coverage', () => {
             expect(text).not.toContain('11111111-1111-1111-1111-111111111111');
             expect(adapter.store.get('node_cache_token_stable-token').nodeCount).toBe(156);
             expect(warnSpy).toHaveBeenCalledWith(
-                '[Cache] Refusing to overwrite cache node_cache_token_stable-token after suspicious node-count drop (156 -> 3)'
+                '[Cache] Refusing to overwrite aggregate cache after suspicious node-count drop (156 -> 3)'
             );
+            expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('stable-token');
         } finally {
             logSpy.mockRestore();
             warnSpy.mockRestore();

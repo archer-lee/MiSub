@@ -18,7 +18,8 @@ import { fetchTransformTemplate } from '../modules/subscription/transform-templa
 import { resolveRuleTemplateSource } from '../modules/rule-template-handler.js';
 import { base64EncodeUtf8 } from '../modules/utils.js';
 import yaml from 'js-yaml';
-import { urlsToClashProxies } from '../utils/url-to-clash.js';
+import { urlsToClashOutputProxies } from '../utils/url-to-clash.js';
+import { exportShareUriList, splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
 import { resolveSafeDnsConfig } from '../modules/subscription/safe-dns.js';
 
 function getTemplateExtension(templateUrl) {
@@ -82,11 +83,8 @@ export function renderClashYamlProfileTemplate(templateText, nodeList, options =
         return '';
     }
 
-    const nodeUrls = String(nodeList || '')
-        .split(/\r?\n+/)
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith('#'));
-    const proxies = urlsToClashProxies(nodeUrls, options).map(stripInternalProxyFields);
+    const nodeUrls = splitSubscriptionNodeLines(nodeList);
+    const proxies = urlsToClashOutputProxies(nodeUrls, options).map(stripInternalProxyFields);
     deduplicateProxyNames(proxies);
 
     return yaml.dump(
@@ -154,38 +152,32 @@ export class ProcessorService {
             combinedNodeList,
             subName,
             config,
-            builtinOptions = {},
+            builtinOptions: requestedBuiltinOptions = {},
             templateSource = { kind: 'none', value: '' },
             managedConfigUrl,
             storageAdapter,
             userInfoHeader,
         } = options || {};
 
-        // Check for Base64 (simplest case)
+        const warnings = new Map();
+        const builtinOptions = targetFormat === 'clash'
+            ? {
+                  ...requestedBuiltinOptions,
+                  onClashWarning(reason) {
+                      warnings.set(reason, (warnings.get(reason) || 0) + 1);
+                  },
+              }
+            : requestedBuiltinOptions;
+
         if (targetFormat === 'base64') {
             return {
-                content: base64EncodeUtf8(combinedNodeList),
+                content: base64EncodeUtf8(exportShareUriList(combinedNodeList, builtinOptions.clashNodeConfigs)),
                 contentType: 'text/plain; charset=utf-8',
                 headers: userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {},
             };
         }
 
-        // Handle built-in generation with optional templates
-        const builtinProxyContent = transformBuiltinSubscription(combinedNodeList, targetFormat, {
-            ...builtinOptions,
-            managedConfigUrl,
-        });
-
-        if (!builtinProxyContent) {
-            // Fallback to raw Base64 if generator fails
-            return {
-                content: base64EncodeUtf8(combinedNodeList),
-                contentType: 'text/plain; charset=utf-8',
-                headers: userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {},
-            };
-        }
-
-        let finalContent = builtinProxyContent;
+        let finalContent;
         let contentType = 'text/plain; charset=utf-8';
         const headers = userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {};
 
@@ -221,6 +213,14 @@ export class ProcessorService {
                     managedConfigUrl,
                     skipCertVerify: builtinOptions.skipCertVerify,
                     enableUdp: builtinOptions.enableUdp,
+                    ...(targetFormat === 'clash' && {
+                        clashNodeConfigs: builtinOptions.clashNodeConfigs,
+                        enableTfo: builtinOptions.enableTfo,
+                        legacyEnableUdp: builtinOptions.legacyEnableUdp,
+                        remoteDnsResolve: builtinOptions.remoteDnsResolve,
+                        addFlagEmoji: builtinOptions.addFlagEmoji,
+                        onClashWarning: builtinOptions.onClashWarning,
+                    }),
                     isMeta: builtinOptions.isMeta,
                     customDnsOverride: builtinOptions.customDnsOverride || '',
                     dnsMode: builtinOptions.dnsMode || 'clean',
@@ -266,6 +266,20 @@ export class ProcessorService {
             }
         }
 
+        if (finalContent === undefined) {
+            finalContent = transformBuiltinSubscription(combinedNodeList, targetFormat, {
+                ...builtinOptions,
+                managedConfigUrl,
+            });
+            if (!finalContent) {
+                return {
+                    content: base64EncodeUtf8(exportShareUriList(combinedNodeList, builtinOptions.clashNodeConfigs)),
+                    contentType: 'text/plain; charset=utf-8',
+                    headers,
+                };
+            }
+        }
+
         // Set proper content type for built-in formats if not set by template
         if (contentType === 'text/plain; charset=utf-8') {
             if (targetFormat === 'clash' || targetFormat === 'egern')
@@ -274,6 +288,10 @@ export class ProcessorService {
                 contentType = 'application/json; charset=utf-8';
         }
 
+        if (warnings.size) {
+            headers['X-MiSub-Conversion-Warnings'] = [...warnings]
+                .map(([reason, count]) => `${reason}=${count}`).join(', ');
+        }
         return {
             content: finalContent,
             contentType,

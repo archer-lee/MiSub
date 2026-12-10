@@ -247,9 +247,14 @@ export async function runOperatorChain(nodeUrls, operators, context = {}) {
     }
 
     // 1. Convert URLs to Records
-    let records = NodeUtils.nodeUrlsToRecords(nodeUrls, {
+    const source = Symbol('source node');
+    const entries = nodeUrls.filter((entry) => String(entry?.url ?? entry ?? '').trim());
+    let records = NodeUtils.nodeUrlsToRecords(entries.map((entry) => entry?.url ?? entry), {
         needServerPort: true,
         ensureRegion: false,
+    });
+    records.forEach((record, index) => {
+        if (typeof entries[index] === 'object') record[source] = entries[index];
     });
     const metadataByUrl =
         context.nodeMetadataByUrl instanceof Map
@@ -323,5 +328,8 @@ export async function runOperatorChain(nodeUrls, operators, context = {}) {
     }
 
     // 3. Convert Records back to URLs
-    return NodeUtils.recordsToNodeUrls(records);
+    const urls = NodeUtils.recordsToNodeUrls(records);
+    return records.map((record, index) =>
+        record[source] ? { ...record[source], url: urls[index] } : urls[index]
+    );
 }

@@ -89,7 +89,7 @@ describe('node-cache-service', () => {
             expect(cached.data.nodes).toBe('trojan://password@1.2.3.4:443#HK-01\n');
             expect(cached.data.nodeCount).toBe(1);
             expect(warnSpy).toHaveBeenCalledWith(
-                '[Cache] Refusing to overwrite non-empty cache cache with empty node list'
+                '[Cache] Refusing to overwrite non-empty cache with empty node list'
             );
         } finally {
             warnSpy.mockRestore();
@@ -125,7 +125,7 @@ describe('node-cache-service', () => {
             expect(cached.data.nodeCount).toBe(156);
             expect(cached.data.nodes).toBe(healthyNodes);
             expect(warnSpy).toHaveBeenCalledWith(
-                '[Cache] Refusing to overwrite cache cache after suspicious node-count drop (156 -> 1)'
+                '[Cache] Refusing to overwrite aggregate cache after suspicious node-count drop (156 -> 1)'
             );
         } finally {
             warnSpy.mockRestore();

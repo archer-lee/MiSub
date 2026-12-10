@@ -1,3 +1,4 @@
+import { exportShareUriList } from '../../utils/clash-proxy.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import {
     migrateConfigSettings,
@@ -566,6 +567,7 @@ export async function handleMisubRequest(context) {
     // 关键：我们在这里定义了 `config`，后续都应该使用它
     const config = migrateConfigSettings({ ...defaultSettings, ...settings });
     context.config = config;
+    const rawBuiltinSettings = migrateConfigSettings({ ...settings });
     context.accessLogPersistenceMode = config.accessLogPersistenceMode || 'light';
 
     // [Subconverter API] 提取 URL 控制参数，用于覆盖默认设置
@@ -944,6 +946,7 @@ export async function handleMisubRequest(context) {
 
         const generationSettings = {
             ...effectivePrefixSettings,
+            preserveClash: true,
             nodeTransform: { ...effectiveNodeTransform },
             name: subName,
             operators: Array.isArray(activeProfile?.operators) ? [...activeProfile.operators] : [],
@@ -1006,7 +1009,7 @@ export async function handleMisubRequest(context) {
         // 如果没有 HTTP 订阅源（纯手动节点/过期订阅组），则始终写入缓存
         const stats = context.generationStats;
         if (!stats?.sourceCount || stats.upstreamSuccessCount > 0) {
-            const cacheSaved = await setCache(storageAdapter, cacheKey, freshNodes, sourceNames);
+            const cacheSaved = await setCache(storageAdapter, cacheKey, freshNodes, sourceNames, context.clashNodeConfigs);
             const freshNodeCount = freshNodes.split('\n').filter((line) => line.trim()).length;
             const existingCache = cacheSaved ? null : await storageAdapter.get(cacheKey);
             const existingNodeCount =
@@ -1027,6 +1030,7 @@ export async function handleMisubRequest(context) {
                     console.warn(
                         '[MiSub Cache] Serving preserved aggregate cache after rejecting a suspicious refresh'
                     );
+                    context.clashNodeConfigs = existingCache.clashNodeConfigs;
                     return existingCache.nodes;
                 }
             }
@@ -1048,7 +1052,7 @@ export async function handleMisubRequest(context) {
             (sub) => sub?.enabled && typeof sub?.url === 'string' && !sub.url.startsWith('http')
         ).length;
 
-    const { combinedNodeList, cacheHeaders } = await resolveNodeListWithCache({
+    const { combinedNodeList, cacheHeaders, clashNodeConfigs } = await resolveNodeListWithCache({
         storageAdapter,
         cacheKey,
         forceRefresh,
@@ -1056,7 +1060,36 @@ export async function handleMisubRequest(context) {
         context,
         targetMisubsCount: targetMisubs.length,
         expectedNodeCount: expectedRemoteNodeCount,
+        refreshLegacyClashCache: targetFormat === 'clash' && targetMisubs.some(
+            (sub) => /^https?:\/\//i.test(sub?.url || '')
+        ),
     });
+
+    const shareUriList = exportShareUriList(combinedNodeList, clashNodeConfigs);
+    const unsupportedShareNodes = Object.values(clashNodeConfigs || {}).filter(
+        (entry) => entry.clashOnly
+    ).length;
+    const shareUriWarningHeaders = unsupportedShareNodes
+        ? { 'X-MiSub-Conversion-Warnings': `no-share-uri=${unsupportedShareNodes}` }
+        : {};
+
+    const retainClashOptions = !['false', '0'].includes(url.searchParams.get('preserve-clash'));
+    const readBoolean = (value) => {
+        if (value === 'true' || value === '1') return true;
+        if (value === 'false' || value === '0') return false;
+        return undefined;
+    };
+    const clashOverrides = {
+        clashNodeConfigs: retainClashOptions ? clashNodeConfigs : undefined,
+        addFlagEmoji: false,
+        legacyEnableUdp: shouldEnableUdp,
+        remoteDnsResolve: readBoolean(url.searchParams.get('rdns')),
+        // The legacy setting defaults to true and is also saved by unrelated settings edits.
+        // Treat it as a URI fallback, since it cannot indicate consent to overwrite source YAML.
+        enableUdp: readBoolean(urlUdp),
+        enableTfo: readBoolean(urlTfo),
+        skipCertVerify: readBoolean(urlScv) ?? (rawBuiltinSettings.builtinSkipCertVerify || undefined),
+    };
 
     console.log(`[MiSub Nodes] Count/Length: ${combinedNodeList ? combinedNodeList.length : 0}`);
 
@@ -1081,7 +1114,7 @@ export async function handleMisubRequest(context) {
     // [Support] External Subconverter Logic
     // 1. If 'nodes' format requested, return plain text nodes (DataSource for external converters)
     if (targetFormat === 'nodes') {
-        const contentToReturn = isProfileExpired ? DEFAULT_EXPIRED_NODE + '\n' : combinedNodeList;
+        const contentToReturn = isProfileExpired ? DEFAULT_EXPIRED_NODE + '\n' : shareUriList;
         const userInfoHeader = buildUserInfoHeaderFromSubscriptions(
             context,
             targetMisubs,
@@ -1091,6 +1124,7 @@ export async function handleMisubRequest(context) {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store, no-cache',
             'X-MiSub-Mode': 'node-export-plain',
+            ...shareUriWarningHeaders,
         };
         if (userInfoHeader) {
             nodeHeaders['Subscription-Userinfo'] = userInfoHeader;
@@ -1128,7 +1162,8 @@ export async function handleMisubRequest(context) {
                     interval: config.UpdateInterval || 86400,
                     skipCertVerify: shouldSkipCertificateVerify,
                     enableUdp: shouldEnableUdp,
-                    enableTfo: urlTfo === 'true' || urlTfo === '1',
+                    ...clashOverrides,
+                    ...(isProfileExpired && { clashNodeConfigs: undefined }),
                     ruleLevel,
                     regionOverrides: Array.isArray(config.regionOverrides)
                         ? config.regionOverrides
@@ -1145,7 +1180,7 @@ export async function handleMisubRequest(context) {
                     targetFormat,
                     combinedNodeList: isProfileExpired
                         ? DEFAULT_EXPIRED_NODE + '\n'
-                        : combinedNodeList,
+                        : retainClashOptions ? combinedNodeList : shareUriList,
                     subName,
                     config,
                     builtinOptions,
@@ -1183,7 +1218,7 @@ export async function handleMisubRequest(context) {
 
         const backend =
             url.searchParams.get('backend') || profileSub.backend || globalSub.defaultBackend;
-        const externalNodeList = isProfileExpired ? DEFAULT_EXPIRED_NODE + '\n' : combinedNodeList;
+        const externalNodeList = isProfileExpired ? DEFAULT_EXPIRED_NODE + '\n' : shareUriList;
         const externalUrl = buildExternalSubconverterUrl({
             backend,
             targetFormat,
@@ -1225,6 +1260,7 @@ export async function handleMisubRequest(context) {
                 Location: externalUrl.toString(),
                 'Cache-Control': 'no-store, no-cache',
                 'X-MiSub-Mode': 'external-redirect-v2',
+                ...shareUriWarningHeaders,
                 ...(templateSource.kind === 'builtin'
                     ? { 'X-MiSub-Template-Warning': 'external-engine-ignores-builtin-template' }
                     : {}),
@@ -1237,11 +1273,12 @@ export async function handleMisubRequest(context) {
         if (isProfileExpired) {
             contentToEncode = DEFAULT_EXPIRED_NODE + '\n';
         } else {
-            contentToEncode = combinedNodeList;
+            contentToEncode = shareUriList;
         }
         const headers = {
             'Content-Type': 'text/plain; charset=utf-8',
             'Cache-Control': 'no-store, no-cache',
+            ...shareUriWarningHeaders,
         };
         Object.entries(cacheHeaders).forEach(([key, value]) => {
             headers[key] = value;
@@ -1300,6 +1337,7 @@ export async function handleMisubRequest(context) {
         skipCertVerify: finalSkipCertVerify,
         enableUdp: finalEnableUdp,
         enableTfo: finalEnableTfo,
+        ...(targetFormat === 'clash' && clashOverrides),
         ruleLevel: ruleLevel, // 统一后的规则等级
         regionOverrides: Array.isArray(config.regionOverrides) ? config.regionOverrides : [],
         isMeta: isMetaCore(userAgentHeader, url.searchParams),
@@ -1337,7 +1375,7 @@ export async function handleMisubRequest(context) {
                 headers: resultHeaders,
             } = await ProcessorService.renderOutput({
                 targetFormat,
-                combinedNodeList,
+                combinedNodeList: targetFormat === 'clash' && retainClashOptions ? combinedNodeList : shareUriList,
                 subName,
                 config,
                 builtinOptions,
@@ -1372,6 +1410,7 @@ export async function handleMisubRequest(context) {
                 'Content-Type': contentType || 'text/plain; charset=utf-8',
                 'Cache-Control': 'no-store, no-cache',
                 'X-MiSub-Mode': `builtin-${targetFormat}`,
+                ...((targetFormat !== 'clash' || !retainClashOptions) && shareUriWarningHeaders),
             });
 
             if (userInfoHeader) {
@@ -1419,6 +1458,7 @@ export async function handleMisubRequest(context) {
     }
 
     const base64Headers = {
+        ...shareUriWarningHeaders,
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store, no-cache',
     };
@@ -1435,5 +1475,5 @@ export async function handleMisubRequest(context) {
         base64Headers[key] = value;
     });
 
-    return new Response(base64EncodeUtf8(combinedNodeList), { headers: base64Headers });
+    return new Response(base64EncodeUtf8(shareUriList), { headers: base64Headers });
 }

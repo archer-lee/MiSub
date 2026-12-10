@@ -1,3 +1,4 @@
+import { normalizeWireGuardForClash } from '../../../utils/clash-proxy.js';
 import yaml from 'js-yaml';
 import { clashFix } from '../../../utils/format-utils.js';
 import { normalizeUnifiedTemplateModel } from '../template-model.js';
@@ -161,7 +162,7 @@ function mapRule(rule, ruleProviderMap) {
     return `${type},${rule.value},${rule.policy}`;
 }
 
-export function renderClashFromTemplateModel(model) {
+export function renderClashFromTemplateModel(model, options = {}) {
     const normalizedModel = normalizeUnifiedTemplateModel(model);
 
     const ruleProviders = {};
@@ -215,7 +216,10 @@ export function renderClashFromTemplateModel(model) {
             mode: normalizedModel.settings?.dnsMode,
             proxyGroup: DNS_PROXY_GROUP,
         }),
-        proxies: normalizedModel.proxies,
+        proxies: normalizedModel.proxies
+            .map((proxy) => normalizeWireGuardForClash(proxy, options))
+            .filter(Boolean)
+            .map(({ metadata, ...proxy }) => proxy),
         'proxy-groups': normalizedModel.groups
             .filter(
                 (group) =>

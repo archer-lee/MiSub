@@ -356,3 +356,11 @@
 - 增加 API 路由边界回归测试：公开接口无需登录、管理接口未登录返回 401、`/api/data` 未登录返回 200 但不泄露数据。
 - 增加公开写接口限制测试：guestbook 长度、error report 节流、外部 URL 私网拒绝。
 - 增加导出脱敏测试：确认 `/api/system/export` 不返回 token、password、secret、url credential 等敏感字段。
+
+## 本地 Clash/Mihomo 订阅转换
+
+MiSub 默认在本地 Clash 输出中保留源 Clash YAML 的节点选项。节点仍会经过订阅源和订阅组的重命名、过滤及排序。需要沿用分享 URI 转换方式时，可以指定 `preserve-clash=false`。
+
+订阅链接可用 `udp`、`tfo`、`scv` 和 `rdns` 分别显式覆盖 UDP、TCP Fast Open、TLS 跳过验证和 WireGuard 远程 DNS 解析。各参数接受 `true` 或 `false`。省略参数时保留源节点值。全局 UDP 选项用于为缺少 UDP 值的分享 URI 提供默认值。已开启的全局跳过验证选项仍可生效，可用 `scv=false` 覆盖。
+
+无法输出的 WireGuard 节点会被跳过，其原因和数量会出现在 `X-MiSub-Conversion-Warnings` 响应头。旧 URI 缓存仍可以生成兼容的 WireGuard 配置。此前未留存的高级选项会在重新获取源订阅后恢复。

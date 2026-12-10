@@ -96,6 +96,14 @@ async function ensureD1Schema(d1Db) {
     }
 }
 
+function logStorageKeyError(storage, operation, key, error) {
+    if (String(key).startsWith('node_cache_')) {
+        console.error(`[${storage}] Node cache ${operation} failed`);
+    } else {
+        console.error(`[${storage}] Failed to ${operation} key ${key}:`, error);
+    }
+}
+
 /**
  * KV 存储适配器
  */
@@ -115,7 +123,7 @@ class KVStorageAdapter {
                 return raw;
             }
         } catch (error) {
-            console.error(`[KV] Failed to get key ${key}:`, error);
+            logStorageKeyError('KV', 'get', key, error);
             return null;
         }
     }
@@ -126,7 +134,7 @@ class KVStorageAdapter {
             await this.kv.put(key, data);
             return true;
         } catch (error) {
-            console.error(`[KV] Failed to put key ${key}:`, error);
+            logStorageKeyError('KV', 'put', key, error);
             throw error;
         }
     }
@@ -136,7 +144,7 @@ class KVStorageAdapter {
             await this.kv.delete(key);
             return true;
         } catch (error) {
-            console.error(`[KV] Failed to delete key ${key}:`, error);
+            logStorageKeyError('KV', 'delete', key, error);
             throw error;
         }
     }
@@ -265,7 +273,7 @@ class D1StorageAdapter {
             if (error.message && error.message.includes('no such table')) {
                 return null;
             }
-            console.error(`[D1] Failed to get key ${key}:`, error);
+            logStorageKeyError('D1', 'get', key, error);
             return null;
         }
     }
@@ -304,7 +312,7 @@ class D1StorageAdapter {
             }
             return true;
         } catch (error) {
-            console.error(`[D1] Failed to put key ${key}:`, error);
+            logStorageKeyError('D1', 'put', key, error);
             throw error;
         }
     }
@@ -323,7 +331,7 @@ class D1StorageAdapter {
             }
             return true;
         } catch (error) {
-            console.error(`[D1] Failed to delete key ${key}:`, error);
+            logStorageKeyError('D1', 'delete', key, error);
             throw error;
         }
     }
@@ -625,7 +633,7 @@ class D1StorageAdapter {
             if (String(key).startsWith(DATA_KEYS.PROFILE_DOWNLOAD_COUNT_PREFIX)) {
                 return { table: 'settings', queryField: 'key', queryValue: key };
             }
-            if (String(key).startsWith('tmp_external_nodes:')) {
+            if (String(key).startsWith('tmp_external_nodes:') || String(key).startsWith('node_cache_')) {
                 return { table: 'settings', queryField: 'key', queryValue: key };
             }
             if (String(key).startsWith('misub_guestbook_v1')) {

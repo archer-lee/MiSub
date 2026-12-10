@@ -9,6 +9,7 @@ import { parseNodeInfo, extractNodeRegion } from './geo-utils.js';
 // 所以需要向上两级找到 functions/utils/
 import { fixNodeUrlEncoding } from '../../utils/node-utils.js';
 import { convertClashProxyToUrl } from '../../utils/clash-to-url.js';
+import { readClashProxy, warnClashConversion } from '../../utils/clash-proxy.js';
 import { extractSingboxNodes } from './singbox-to-url.js';
 import { validateSS2022Node, fixSS2022Node } from './ss2022-validator.js';
 import { extractNodeMetadata } from './metadata-extractor.js';
@@ -189,7 +190,7 @@ function parseSurgeOrQxLine(line) {
  * 从文本中提取所有有效的节点URL
  * 支持：Clash YAML, Base64, 纯文本列表, Surge/QX 参数文本
  */
-export function extractValidNodes(text) {
+function extractNodes(text, options = {}) {
     if (!text || typeof text !== 'string') return [];
 
     let nodes = [];
@@ -211,22 +212,41 @@ export function extractValidNodes(text) {
     // 1. 尝试解析为 Clash YAML
     // 只有当包含 proxies 关键字时才尝试，避免普通文本解析报错
     const lowerText = text.toLowerCase();
-    if (/\bproxies\s*:/.test(lowerText)) {
+    if (/\bprox(?:ies|y)\s*["']?\s*:/.test(lowerText)) {
         try {
             const yamlObj = yaml.load(text);
-            // 兼容 proxies 和 Proxy 字段
-            const proxies = yamlObj.proxies || yamlObj.Proxy;
+            const proxies = yamlObj?.proxies || yamlObj?.Proxy;
 
             if (Array.isArray(proxies)) {
-                proxies.forEach((proxy) => {
-                    const url = convertClashProxyToUrl(proxy);
-                    if (url) nodes.push(url);
-                });
-                // 如果成功解析出节点，直接返回，不再尝试其他方式
-                if (nodes.length > 0) return nodes;
+                for (const sourceProxy of proxies) {
+                    if (!options.preserveClash) {
+                        const url = convertClashProxyToUrl(sourceProxy);
+                        if (url) nodes.push(url);
+                        continue;
+                    }
+
+                    const clashProxy = readClashProxy(sourceProxy);
+                    if (!clashProxy) {
+                        warnClashConversion('unsupported-or-invalid-source-proxy', options);
+                        continue;
+                    }
+                    const url = convertClashProxyToUrl(clashProxy);
+                    if (url && !/[\r\n]/.test(url)) {
+                        nodes.push({ url, clashProxy });
+                        continue;
+                    }
+
+                    // Some Clash nodes have no equivalent share URI (e.g. multi-peer WireGuard).
+                    // Use the endpoint and name only for the existing node operators.
+                    const { server, port } = clashProxy.peers?.[0] || clashProxy;
+                    const host = server.includes(':') && !server.startsWith('[') ? `[${server}]` : server;
+                    const operatorUrl = `${clashProxy.type}://${host}:${port}#${encodeURIComponent(clashProxy.name)}`;
+                    nodes.push({ url: operatorUrl, clashProxy, clashOnly: true });
+                }
+                if (options.preserveClash || nodes.length) return nodes;
             }
-        } catch (e) {
-            console.debug('[NodeParser] YAML parse failed, trying other formats:', e);
+        } catch {
+            warnClashConversion('invalid-source-yaml', options);
         }
     }
 
@@ -278,6 +298,10 @@ export function extractValidNodes(text) {
     return nodes;
 }
 
+export function extractValidNodes(text) {
+    return extractNodes(text);
+}
+
 /**
  * 支持的 Shadowsocks 加密算法
  * 包含现代 AEAD / SS2022，同时保留 `none` 以兼容合法的无加密节点。
@@ -307,10 +331,11 @@ function isValidUUID(uuid) {
  * 解析节点列表 (用于预览和计数)
  */
 export function parseNodeList(content, options = {}) {
-    const validNodes = extractValidNodes(content);
+    const validNodes = extractNodes(content, options);
 
     return validNodes
-        .map((nodeUrl) => {
+        .map((entry) => {
+            const nodeUrl = typeof entry === 'string' ? entry : entry.url;
             // 1. 修复编码 (如 Hysteria2 密码)
             let fixedUrl = fixNodeUrlEncoding(nodeUrl, options);
 
@@ -511,6 +536,12 @@ export function parseNodeList(content, options = {}) {
             const metadata = extractNodeMetadata(nodeInfo.name);
 
             const result = {
+                ...(entry.clashProxy && {
+                    clashProxy: ss2022Warning?.type === 'ss2022_auto_fixed'
+                        ? { ...entry.clashProxy, cipher: ss2022Warning.fixedCipher }
+                        : entry.clashProxy,
+                }),
+                ...(entry.clashOnly && { clashOnly: true }),
                 url: fixedUrl,
                 ...nodeInfo,
                 metadata: metadata,

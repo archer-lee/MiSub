@@ -4,6 +4,8 @@
 
 import { extractNodeMetadata } from '../modules/utils/metadata-extractor.js';
 import { isLocalProxyEndpoint } from './node-utils.js';
+import { normalizeWireGuardForClash, warnClashConversion, xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
+import { parseNodeInfo } from '../modules/utils/geo-utils.js';
 
 const VIRTUAL_INFO_NODE_PASSWORD = '00000000-0000-0000-0000-000000000000';
 
@@ -165,6 +167,14 @@ function parseVlessUrl(url) {
             }
         }
 
+        if (network === 'http') {
+            const host = params.get('host');
+            proxy['http-opts'] = {
+                path: [params.get('path') || '/'],
+                ...(host && { headers: { Host: host.split(',').map((value) => value.trim()) } }),
+            };
+        }
+
         // xHTTP 配置
         if (network === 'xhttp') {
             const xhttpOpts = {};
@@ -191,47 +201,26 @@ function parseVlessUrl(url) {
                 xhttpOpts.mode = params.get('mode');
             }
 
-            /*
-             * Xray XHTTP 分享链接中的高级参数通常保存在 extra JSON 中：
-             *
-             * extra={
-             *   "xPaddingObfsMode": true,
-             *   "xPaddingMethod": "tokenish",
-             *   "xPaddingPlacement": "queryInHeader",
-             *   "xPaddingHeader": "...",
-             *   "xPaddingKey": "..."
-             * }
-             *
-             * 转换为 Mihomo / Clash Meta 的 xhttp-opts 字段。
-             */
+            // Xray uses the extra JSON parameter for XHTTP padding and XMUX options.
             const extraRaw = params.get('extra');
-
             if (extraRaw) {
                 try {
                     const extra = JSON.parse(extraRaw);
-
-                    if (Object.prototype.hasOwnProperty.call(extra, 'xPaddingObfsMode')) {
-                        xhttpOpts['x-padding-obfs-mode'] = extra.xPaddingObfsMode;
+                    for (const [uriKey, clashKey] of Object.entries(xhttpPaddingFields)) {
+                        if (['string', 'number', 'boolean'].includes(typeof extra?.[uriKey])) {
+                            xhttpOpts[clashKey] = extra[uriKey];
+                        }
                     }
-
-                    if (Object.prototype.hasOwnProperty.call(extra, 'xPaddingMethod')) {
-                        xhttpOpts['x-padding-method'] = extra.xPaddingMethod;
+                    const reuse = Object.fromEntries(Object.entries(xhttpReuseFields)
+                        .filter(([uriKey]) => ['number', 'string'].includes(typeof extra?.xmux?.[uriKey]))
+                        .map(([uriKey, clashKey]) => [clashKey, extra.xmux[uriKey]]));
+                    if (Object.keys(reuse).length) xhttpOpts['reuse-settings'] = reuse;
+                    if (extra?.headers && typeof extra.headers === 'object' && !Array.isArray(extra.headers)) {
+                        const headers = Object.entries(extra.headers).filter(([, value]) => typeof value === 'string');
+                        xhttpOpts.headers = Object.fromEntries([...Object.entries(xhttpOpts.headers || {}), ...headers]);
                     }
-
-                    if (Object.prototype.hasOwnProperty.call(extra, 'xPaddingPlacement')) {
-                        xhttpOpts['x-padding-placement'] = extra.xPaddingPlacement;
-                    }
-
-                    if (Object.prototype.hasOwnProperty.call(extra, 'xPaddingHeader')) {
-                        xhttpOpts['x-padding-header'] = extra.xPaddingHeader;
-                    }
-
-                    if (Object.prototype.hasOwnProperty.call(extra, 'xPaddingKey')) {
-                        xhttpOpts['x-padding-key'] = extra.xPaddingKey;
-                    }
-                } catch (e) {
-                    // extra 非法时不能让整个订阅转换失败
-                    console.warn('[MiSub] XHTTP extra 参数解析失败:', e);
+                } catch {
+                    console.warn('[Clash conversion]', 'invalid-xhttp-extra');
                 }
             }
 
@@ -290,8 +279,12 @@ function parseVlessUrl(url) {
         }
 
         // Skip cert verify (统一支持 allowInsecure 和 insecure)
-        if (params.get('allowInsecure') === '1' || params.get('insecure') === '1') {
-            proxy['skip-cert-verify'] = true;
+        const insecure = params.get('allowInsecure') ?? params.get('insecure');
+        if (['0', '1', 'true', 'false'].includes(insecure)) {
+            proxy['skip-cert-verify'] = insecure === '1' || insecure === 'true';
+        }
+        for (const key of ['encryption', 'fingerprint', 'packet-encoding']) {
+            if (params.get(key)) proxy[key] = params.get(key);
         }
 
         // SNI (支持 sni 和 peer 两种参数名，Shadowrocket 使用 peer)
@@ -525,7 +518,7 @@ function parseVmessUrl(url) {
         // HTTP 配置
         if (network === 'http') {
             const httpOpts = {
-                path: config.path || '/',
+                path: Array.isArray(config.path) ? config.path : [config.path || '/'],
                 headers: {
                     Host: config.host ? config.host.split(',').map((h) => h.trim()) : [],
                 },
@@ -549,14 +542,13 @@ function parseVmessUrl(url) {
             proxy.tls = true;
             if (config.sni) proxy.servername = config.sni;
             if (config.fp) proxy['client-fingerprint'] = config.fp;
-            if (config.alpn)
-                proxy.alpn = String(config.alpn)
-                    .split(',')
-                    .map((s) => s.trim());
+
         }
 
-        // UDP
-        // proxy.udp = true;
+        if (config.alpn) proxy.alpn = String(config.alpn).split(',').map((value) => value.trim());
+        if (config['packet-encoding']) proxy['packet-encoding'] = config['packet-encoding'];
+        if (config.fingerprint) proxy.fingerprint = config.fingerprint;
+        if (typeof config.allowInsecure === 'boolean') proxy['skip-cert-verify'] = config.allowInsecure;
 
         return proxy;
     } catch (e) {
@@ -723,8 +715,8 @@ function parseSsUrl(url) {
             }
         }
 
-        // UDP
-        // proxy.udp = true;
+        const udp = params.get('udp');
+        if (['0', '1', 'true', 'false'].includes(udp)) proxy.udp = udp === '1' || udp === 'true';
 
         return proxy;
     } catch (e) {
@@ -844,6 +836,20 @@ function parseHysteria2Url(url) {
         console.error('解析 Hysteria2 URL 失败:', e);
         return null;
     }
+}
+
+function parseHysteriaForClash(url) {
+    const proxy = parseHysteria2Url('hysteria2://' + url.slice('hysteria://'.length));
+    if (!proxy) return null;
+    const params = parseQueryParams(url);
+    const { password, auth, ...fields } = proxy;
+    return {
+        ...fields,
+        type: 'hysteria',
+        name: extractName(url) || `Hysteria-${proxy.server}`,
+        ...(password && { 'auth-str': password }),
+        ...(params.has('protocol') && { protocol: params.get('protocol') }),
+    };
 }
 
 /**
@@ -1055,6 +1061,10 @@ function parseWireguardUrl(url) {
             udp: true,
         };
 
+        if (params.has('remote-dns-resolve')) {
+            proxy['remote-dns-resolve'] = params.get('remote-dns-resolve') === 'true';
+        }
+
         // 公钥
         const publicKey = params.get('publickey') || params.get('public-key');
         if (publicKey) {
@@ -1063,7 +1073,7 @@ function parseWireguardUrl(url) {
 
         // 本地地址。保留 WireGuard 的 CIDR 和多地址形状，避免转换往返时丢失
         // 隧道前缀；同时提供 ipv6 兼容字段给需要独立 IPv6 字段的渲染器。
-        const address = params.get('address');
+        const address = [params.get('address') || params.get('ip'), params.get('ipv6')].filter(Boolean).join(',');
         if (address) {
             const addresses = address
                 .split(',')
@@ -1110,7 +1120,7 @@ function parseWireguardUrl(url) {
         }
 
         // Preshared Key
-        const presharedKey = params.get('presharedkey') || params.get('preshared-key');
+        const presharedKey = params.get('pre-shared-key') || params.get('presharedkey') || params.get('preshared-key');
         if (presharedKey) {
             proxy['preshared-key'] = presharedKey;
         }
@@ -1561,31 +1571,54 @@ export function urlsToClashProxies(urls, options = {}) {
     if (!Array.isArray(urls)) return [];
 
     return urls
-        .map((url) => {
-            const proxy = urlToClashProxy(url);
-            if (!proxy) return null;
+        .map((url, index) => {
+            const original = options.clashOutput && options.clashNodeConfigs?.[index]?.proxy;
+            let proxy;
+            if (original) {
+                proxy = { ...original, name: parseNodeInfo(url).name };
+            } else if (options.clashOutput && /^hysteria:\/\//i.test(url)) {
+                proxy = parseHysteriaForClash(url);
+            } else {
+                proxy = urlToClashProxy(url);
+            }
+            if (!proxy) {
+                if (options.clashOutput) warnClashConversion('unsupported-or-invalid-uri', options);
+                return null;
+            }
+            if (options.clashOutput) {
+                proxy = normalizeWireGuardForClash(proxy, options);
+                if (!proxy) return null;
+            }
 
             // [URL 参数覆盖] 补全对 TFO/UDP/SCV 的映射
             if (options.enableTfo !== undefined) proxy.tfo = options.enableTfo;
 
-            if (options.enableUdp !== undefined) {
+            const enableUdp = options.enableUdp ??
+                (options.clashOutput && !original && proxy.udp === undefined ? options.legacyEnableUdp : undefined);
+            if (enableUdp !== undefined) {
                 const type = (proxy.type || '').toLowerCase();
                 const isNativeUdp = ['hysteria2', 'hy2', 'tuic', 'hysteria', 'wireguard'].includes(
                     type
                 );
 
-                if (options.enableUdp) {
+                if (enableUdp) {
                     proxy.udp = true;
-                } else if (!isNativeUdp) {
+                } else if (options.clashOutput || !isNativeUdp) {
                     proxy.udp = false;
                 } else {
                     proxy.udp = true; // 原生 UDP 协议即便开关关闭也保持开启
                 }
             }
 
-            if (options.skipCertVerify) proxy['skip-cert-verify'] = true;
+            if (options.skipCertVerify || (options.clashOutput && options.skipCertVerify === false)) {
+                proxy['skip-cert-verify'] = options.skipCertVerify;
+            }
+            if (options.clashOutput && options.remoteDnsResolve !== undefined && proxy.type === 'wireguard') {
+                proxy['remote-dns-resolve'] = options.remoteDnsResolve;
+            }
 
             if (options.supportX25519mlkem768 !== undefined && proxy['reality-opts']) {
+                proxy['reality-opts'] = { ...proxy['reality-opts'] };
                 if (options.supportX25519mlkem768) {
                     proxy['reality-opts']['support-x25519mlkem768'] = true;
                 } else {
@@ -1619,8 +1652,12 @@ export function urlsToClashProxies(urls, options = {}) {
  * @param {Object} options - 配置选项
  * @returns {string} Clash YAML 配置
  */
+export function urlsToClashOutputProxies(urls, options = {}) {
+    return urlsToClashProxies(urls, { ...options, clashOutput: true });
+}
+
 export function generateClashConfig(urls, options = {}) {
-    const proxies = urlsToClashProxies(urls, options);
+    const proxies = urlsToClashOutputProxies(urls, options);
 
     if (proxies.length === 0) {
         return '';

@@ -1,3 +1,5 @@
+import { xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
+
 function base64Encode(str) {
     return btoa(unescape(encodeURIComponent(str)));
 }
@@ -26,10 +28,9 @@ export function convertClashProxyToUrl(proxy) {
         const type = (proxy.type || '').toLowerCase();
         const name = proxy.name || 'Untitled';
         const server = proxy.server;
-        const uriServer = formatUriServer(server);
         const port = proxy.port;
-
-        if (!server || !port) return null;
+        if (typeof server !== 'string' || !server || !port) return null;
+        const uriServer = formatUriServer(server);
 
         if (type === 'mieru') {
             const params = new URLSearchParams();
@@ -63,8 +64,8 @@ export function convertClashProxyToUrl(proxy) {
         if (type === 'ss' || type === 'shadowsocks') {
             const userInfo = base64Encode(`${proxy.cipher}:${proxy.password}`);
             let url = `ss://${userInfo}@${uriServer}:${port}`;
+            const params = [];
             if (proxy.plugin) {
-                const params = [];
                 params.push(`plugin=${encodeURIComponent(proxy.plugin)}`);
                 const pluginOpts = proxy['plugin-opts'];
                 if (pluginOpts) {
@@ -76,8 +77,9 @@ export function convertClashProxyToUrl(proxy) {
                     if (pluginOpts.host)
                         params.push(`obfs-host=${encodeURIComponent(pluginOpts.host)}`);
                 }
-                if (params.length > 0) url += `?${params.join('&')}`;
             }
+            if (typeof proxy.udp === 'boolean') params.push(`udp=${proxy.udp}`);
+            if (params.length > 0) url += `?${params.join('&')}`;
             return `${url}#${encodeURIComponent(name)}`;
         }
 
@@ -105,6 +107,11 @@ export function convertClashProxyToUrl(proxy) {
                 tls: proxy.tls ? 'tls' : '',
                 sni: proxy.sni || proxy.servername || '',
                 fp: proxy['client-fingerprint'] || '',
+                ...(proxy.cipher && { scy: proxy.cipher }),
+                ...(proxy.alpn && { alpn: proxy.alpn }),
+                ...(proxy['packet-encoding'] && { 'packet-encoding': proxy['packet-encoding'] }),
+                ...(proxy.fingerprint && { fingerprint: proxy.fingerprint }),
+                ...(typeof proxy['skip-cert-verify'] === 'boolean' && { allowInsecure: proxy['skip-cert-verify'] }),
             };
 
             // Mapping network specific options
@@ -121,9 +128,10 @@ export function convertClashProxyToUrl(proxy) {
                 const opts = proxy[`${network}-opts`] || proxy[`${network}Opts`];
                 if (opts) {
                     vmessConfig.path = opts.path || '';
-                    vmessConfig.host = Array.isArray(opts.host)
-                        ? opts.host.join(',')
-                        : opts.host || '';
+                    const host = network === 'http'
+                        ? Object.entries(opts.headers || {}).find(([key]) => key.toLowerCase() === 'host')?.[1] ?? opts.host
+                        : opts.host;
+                    vmessConfig.host = Array.isArray(host) ? host.join(',') : host || '';
                 }
             } else if (network === 'quic') {
                 const quicOpts = proxy['quic-opts'] || proxy.quicOpts;
@@ -187,7 +195,14 @@ export function convertClashProxyToUrl(proxy) {
         if (type === 'vless') {
             const uuid = proxy.uuid || proxy.UUID;
             if (!uuid) return null;
-            const params = ['encryption=none'];
+            const params = [`encryption=${encodeURIComponent(proxy.encryption || 'none')}`];
+            for (const key of ['packet-encoding', 'fingerprint']) {
+                if (proxy[key]) params.push(`${key}=${encodeURIComponent(proxy[key])}`);
+            }
+            if (proxy.alpn) params.push(`alpn=${encodeURIComponent(proxy.alpn)}`);
+            if (typeof proxy['skip-cert-verify'] === 'boolean') {
+                params.push(`allowInsecure=${proxy['skip-cert-verify'] ? '1' : '0'}`);
+            }
             if (proxy.network) params.push(`type=${proxy.network}`);
             const wsOpts = proxy.wsOpts || proxy['ws-opts'];
             if (wsOpts) {
@@ -209,12 +224,31 @@ export function convertClashProxyToUrl(proxy) {
                 if (httpupgradeOpts.host)
                     params.push(`host=${encodeURIComponent(httpupgradeOpts.host)}`);
             }
+            const httpOpts = proxy['http-opts'];
+            if (proxy.network === 'http' && httpOpts) {
+                const host = Object.entries(httpOpts.headers || {}).find(([key]) => key.toLowerCase() === 'host')?.[1];
+                const path = Array.isArray(httpOpts.path) ? httpOpts.path[0] : httpOpts.path;
+                if (path) params.push(`path=${encodeURIComponent(path)}`);
+                if (host) params.push(`host=${encodeURIComponent(host)}`);
+            }
             const xhttpOpts = proxy['xhttp-opts'] || proxy.xhttpOpts;
             if (xhttpOpts) {
                 if (xhttpOpts.path) params.push(`path=${encodeURIComponent(xhttpOpts.path)}`);
                 const xhttpHost = xhttpOpts.host || xhttpOpts.headers?.Host;
                 if (xhttpHost) params.push(`host=${encodeURIComponent(xhttpHost)}`);
                 if (xhttpOpts.mode) params.push(`mode=${encodeURIComponent(xhttpOpts.mode)}`);
+                const extra = {};
+                for (const [uriKey, clashKey] of Object.entries(xhttpPaddingFields)) {
+                    if (Object.hasOwn(xhttpOpts, clashKey)) extra[uriKey] = xhttpOpts[clashKey];
+                }
+                const reuse = xhttpOpts['reuse-settings'];
+                if (reuse) {
+                    extra.xmux = Object.fromEntries(Object.entries(xhttpReuseFields)
+                        .filter(([, clashKey]) => Object.hasOwn(reuse, clashKey))
+                        .map(([uriKey, clashKey]) => [uriKey, reuse[clashKey]]));
+                }
+                if (xhttpOpts.headers) extra.headers = xhttpOpts.headers;
+                if (Object.keys(extra).length) params.push(`extra=${encodeURIComponent(JSON.stringify(extra))}`);
             }
             const realityOpts = proxy['reality-opts'];
             if (realityOpts) {
@@ -274,7 +308,7 @@ export function convertClashProxyToUrl(proxy) {
 
         if (type === 'hysteria') {
             const params = [];
-            const password = proxy.password || proxy.auth || '';
+            const password = proxy['auth-str'] || proxy.password || proxy.auth || '';
             if (proxy.protocol === 'udp') params.push('protocol=udp');
             if (proxy.sni !== undefined) params.push(`sni=${encodeURIComponent(proxy.sni)}`);
             if (proxy.skipCertVerify || proxy['skip-cert-verify']) params.push('insecure=1');
@@ -410,7 +444,7 @@ export function convertClashProxyToUrl(proxy) {
         }
 
         if (type === 'wireguard') {
-            if (!proxy['private-key'] || !proxy.server || !proxy.port) return null;
+            if (!proxy['private-key'] || proxy.peers?.length) return null;
             const params = new URLSearchParams();
             if (proxy['public-key'] || proxy.publicKey)
                 params.set('publickey', proxy['public-key'] || proxy.publicKey);
@@ -456,8 +490,11 @@ export function convertClashProxyToUrl(proxy) {
                 params.set('dns', Array.isArray(proxy.dns) ? proxy.dns.join(',') : proxy.dns);
             if (proxy['persistent-keepalive'])
                 params.set('keepalive', String(proxy['persistent-keepalive']));
-            if (proxy['preshared-key'] || proxy.presharedKey)
-                params.set('presharedkey', proxy['preshared-key'] || proxy.presharedKey);
+            const preSharedKey = proxy['pre-shared-key'] ?? proxy['preshared-key'] ?? proxy.presharedKey;
+            if (preSharedKey) params.set('presharedkey', preSharedKey);
+            if (typeof proxy['remote-dns-resolve'] === 'boolean') {
+                params.set('remote-dns-resolve', String(proxy['remote-dns-resolve']));
+            }
             let serverAddr = proxy.server;
             if (serverAddr.includes(':') && !serverAddr.startsWith('['))
                 serverAddr = `[${serverAddr}]`;

@@ -46,12 +46,14 @@ export async function resolveNodeListWithCache({
     context,
     targetMisubsCount,
     expectedNodeCount = 0,
+    refreshLegacyClashCache = false,
 }) {
     const { data: cachedData, status: cacheStatus } = forceRefresh
         ? { data: null, status: 'miss' }
         : await getCache(storageAdapter, cacheKey);
 
     let combinedNodeList;
+    let clashNodeConfigs;
     let cacheHeaders = {};
     const cacheLooksIncomplete =
         cachedData &&
@@ -62,18 +64,21 @@ export async function resolveNodeListWithCache({
 
     if (cacheLooksIncomplete) {
         console.warn(
-            `[Cache] Ignoring incomplete cache ${cacheKey} (${countCachedNodes(cachedData)} cached vs ${expectedNodeCount} expected nodes)`
+            `[Cache] Ignoring incomplete aggregate cache (${countCachedNodes(cachedData)} cached vs ${expectedNodeCount} expected nodes)`
         );
     }
 
-    if (cacheStatus === 'fresh' && canUseCachedData) {
+    const needsClashRefresh = refreshLegacyClashCache && cachedData && !cachedData.clashNodeConfigs;
+    if (cacheStatus === 'fresh' && canUseCachedData && !needsClashRefresh) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
+        clashNodeConfigs = cachedData.clashNodeConfigs;
         cacheHeaders = createCacheHeaders('HIT', cachedNodeCount);
         populateCachedStats(context, cachedNodeCount, targetMisubsCount);
-    } else if ((cacheStatus === 'stale' || cacheStatus === 'expired') && canUseCachedData) {
+    } else if (canUseCachedData && (needsClashRefresh || cacheStatus === 'stale' || cacheStatus === 'expired')) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
+        clashNodeConfigs = cachedData.clashNodeConfigs;
         cacheHeaders = createCacheHeaders('REFRESHING', cachedNodeCount);
 
         const lastRun = refreshDebounce.get(cacheKey);
@@ -85,11 +90,12 @@ export async function resolveNodeListWithCache({
         populateCachedStats(context, cachedNodeCount, targetMisubsCount);
     } else {
         combinedNodeList = await refreshNodes(false);
+        clashNodeConfigs = context?.clashNodeConfigs;
         cacheHeaders = createCacheHeaders(
             'MISS',
             combinedNodeList.split('\n').filter((line) => line.trim()).length
         );
     }
 
-    return { combinedNodeList, cacheHeaders, cacheStatus };
+    return { combinedNodeList, cacheHeaders, cacheStatus, ...(clashNodeConfigs && { clashNodeConfigs }) };
 }

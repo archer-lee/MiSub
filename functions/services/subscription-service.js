@@ -19,6 +19,7 @@ import { runOperatorChain } from '../utils/operator-runner.js';
 import { createTimeoutFetch } from '../modules/utils.js';
 import { assertPublicNetworkUrl } from '../modules/security-utils.js';
 import { isSuspiciousNodeCountDrop } from './node-cache-service.js';
+import { splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
 
 /**
  * 订阅获取配置常量
@@ -52,12 +53,30 @@ const REAL_PROXY_PROTOCOLS = [
     'mierus://',
 ];
 
+function nodeUrl(node) {
+    return node?.url ?? node;
+}
+
+function mapNodeUrl(node, transform) {
+    return typeof node === 'string' ? transform(node) : { ...node, url: transform(node.url) };
+}
+
+function getClashNodeConfigs(nodes, offset = 0) {
+    return Object.fromEntries(nodes.flatMap((node, index) =>
+        node.clashProxy
+            ? [[offset + index, { proxy: node.clashProxy, clashOnly: Boolean(node.clashOnly) }]]
+            : []
+    ));
+}
+
 /**
  * 判断是否是真实代理节点，排除流量/到期/公告等系统伪节点
  */
 export function isRealProxyNode(node) {
-    if (typeof node !== 'string') return false;
-    const trimmed = node.trim().toLowerCase();
+    const url = nodeUrl(node);
+    if (typeof url !== 'string') return false;
+    if (node?.clashOnly) return Boolean(node.clashProxy) && !isLocalProxyEndpoint(url);
+    const trimmed = url.trim().toLowerCase();
     if (!trimmed) return false;
     if (isLocalProxyEndpoint(trimmed)) return false;
     return REAL_PROXY_PROTOCOLS.some((protocol) => trimmed.startsWith(protocol));
@@ -354,7 +373,10 @@ async function readSubscriptionNodeCache(storage, sub) {
     try {
         const cached = await storage.get(buildSubscriptionNodeCacheKey(sub));
         if (!cached || !Array.isArray(cached.nodes)) return null;
-        const nodes = cached.nodes.filter(isRealProxyNode);
+        const nodes = cached.nodes.map((url, index) => {
+            const config = cached.clashNodeConfigs?.[index];
+            return config?.proxy ? { url, clashProxy: config.proxy, clashOnly: config.clashOnly } : url;
+        }).filter(isRealProxyNode);
         return nodes.length > 0 ? { ...cached, nodes } : null;
     } catch (error) {
         console.warn('[SubscriptionCache] Failed to read cache:', error);
@@ -369,7 +391,8 @@ async function writeSubscriptionNodeCache(storage, sub, nodes) {
 
     try {
         await storage.put(buildSubscriptionNodeCacheKey(sub), {
-            nodes: realNodes,
+            nodes: realNodes.map(nodeUrl),
+            clashNodeConfigs: getClashNodeConfigs(realNodes),
             nodeCount: realNodes.length,
             updatedAt: new Date().toISOString(),
             sourceId: sub?.id || null,
@@ -710,8 +733,6 @@ export async function generateCombinedNodeList(
         }
     }
 
-    const processedManualNodeList = manualProcessedLines.join('\n');
-
     const httpSubs = misubs.filter(
         (sub) => sub && sub.url && /^https?:\/\//i.test(sub.url) && !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url)
     );
@@ -721,7 +742,7 @@ export async function generateCombinedNodeList(
     /**
      * 获取单个订阅内容
      * @param {Object} sub - 订阅对象
-     * @returns {Promise<string>} - 处理后的节点列表
+     * @returns {Promise<Array>} - 处理后的节点列表
      */
     const fetchSingleSubscription = async (sub) => {
         const cacheEnabled = sub?.enableNodeCache === true;
@@ -735,10 +756,17 @@ export async function generateCombinedNodeList(
             recordCurrentRequestRuntimeInfo(context, sub, runtimeInfo);
             scheduleSubscriptionRuntimeInfoUpdate(context, storage, sub, runtimeInfo);
         };
+        const shouldPrepend = (profilePrefixSettings?.enableSubscriptions ?? true) &&
+            !skipPrefixDueToRenaming && sub.name;
+        const withPrefix = (nodes) => shouldPrepend
+            ? nodes.map((node) => mapNodeUrl(node, (url) => prependNodeName(url, sub.name)))
+            : nodes;
+        const parserOptions = { preserveClash: profilePrefixSettings?.preserveClash === true };
         const readCachedNodes = async () => {
             if (!cacheEnabled) return [];
             const cached = await readSubscriptionNodeCache(storage, sub);
-            return cached?.nodes || [];
+            const nodes = cached?.nodes || [];
+            return parserOptions.preserveClash ? nodes : nodes.filter((node) => !node.clashOnly).map(nodeUrl);
         };
 
         try {
@@ -783,7 +811,7 @@ export async function generateCombinedNodeList(
 
             if (!response.ok) {
                 recordEmptyRuntimeInfo();
-                return (await readCachedNodes()).join('\n');
+                return withPrefix(await readCachedNodes());
             }
             const buffer = await response.arrayBuffer();
             let text = new TextDecoder('utf-8').decode(buffer);
@@ -791,18 +819,20 @@ export async function generateCombinedNodeList(
             text = await decodeBase64Content(text);
 
             // 使用统一的 node-parser 解析，确保与预览一致的过滤规则 (UUID校验, Hysteria1过滤, SS加密校验等)
-            const parsedObjects = parseNodeList(text);
+            const parsedObjects = parseNodeList(text, parserOptions);
 
             let fallbackParsedObjects = parsedObjects;
             if (parsedObjects.length === 0) {
                 const fallbackText = await decodeBase64Content(encodeArrayBufferToBase64(buffer));
-                const fallbackNodes = parseNodeList(fallbackText);
+                const fallbackNodes = parseNodeList(fallbackText, parserOptions);
                 if (fallbackNodes.length > 0) {
                     fallbackParsedObjects = fallbackNodes;
                 }
             }
 
-            let validNodes = fallbackParsedObjects.map((node) => node.url);
+            let validNodes = fallbackParsedObjects.map(({ url, clashProxy, clashOnly }) =>
+                clashProxy ? { url, clashProxy, ...(clashOnly && { clashOnly }) } : url
+            );
 
             // --- 统一转换治理 (算子 + 过滤 + 组级诊断) ---
             validNodes = await applySubscriptionTransforms(validNodes, sub);
@@ -818,23 +848,23 @@ export async function generateCombinedNodeList(
             ) {
                 const cachedNodes = await readCachedNodes();
                 console.warn(
-                    `[Subscription] Rejecting suspicious node-count drop for ${sub.id || sub.url} (${knownNodeCount} known -> ${realNodes.length} fetched)`
+                    `[Subscription] Rejecting suspicious node-count drop (${knownNodeCount} known -> ${realNodes.length} fetched)`
                 );
-                if (cachedNodes.length > 0) return cachedNodes.join('\n');
+                if (cachedNodes.length > 0) return withPrefix(cachedNodes);
                 // Do not write nodeCount=0 here: this response is suspicious,
                 // not evidence that the subscription has no usable nodes.
-                return '';
+                return [];
             }
             if (cacheEnabled && realNodes.length === 0) {
-                return (await readCachedNodes()).join('\n');
+                return withPrefix(await readCachedNodes());
             }
             if (cacheEnabled) {
                 const cachedNodes = await readCachedNodes();
                 if (isSuspiciousNodeCountDrop(cachedNodes.length, realNodes.length)) {
                     console.warn(
-                        `[SubscriptionCache] Refusing suspicious node-count drop for ${sub.id || sub.url} (${cachedNodes.length} -> ${realNodes.length})`
+                        `[SubscriptionCache] Refusing suspicious node-count drop (${cachedNodes.length} -> ${realNodes.length})`
                     );
-                    return cachedNodes.join('\n');
+                    return withPrefix(cachedNodes);
                 }
             }
             if (!cacheEnabled && realNodes.length === 0) {
@@ -864,16 +894,10 @@ export async function generateCombinedNodeList(
                 scheduleSubscriptionRuntimeInfoUpdate(context, storage, sub, runtimeInfo);
             }
 
-            // 判断是否启用订阅前缀（智能重命名启用时跳过）
-            const shouldPrependSubscriptions = profilePrefixSettings?.enableSubscriptions ?? true;
-            const shouldAddSubPrefix = shouldPrependSubscriptions && !skipPrefixDueToRenaming;
-
-            return shouldAddSubPrefix && sub.name
-                ? validNodes.map((node) => prependNodeName(node, sub.name)).join('\n')
-                : validNodes.join('\n');
+            return withPrefix(validNodes);
         } catch (e) {
             recordEmptyRuntimeInfo();
-            return (await readCachedNodes()).join('\n');
+            return withPrefix(await readCachedNodes());
         }
     };
 
@@ -882,16 +906,19 @@ export async function generateCombinedNodeList(
     const processedSubContents = await Promise.all(subPromises);
 
     // --- 阶段 1: 原始数据汇聚 (Raw Data Aggregation) ---
-    const rawCombinedLines = (processedManualNodeList + '\n' + processedSubContents.join('\n'))
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean);
-
-    // 去重，保留原始顺序中的第一次出现
-    let currentLines = [...new Set(rawCombinedLines)];
+    const manualLines = manualProcessedLines.flatMap((line) => line.split('\n').map((value) => value.trim()).filter(Boolean));
+    const rawCombinedLines = [...manualLines, ...processedSubContents.flat()];
+    // Two YAML nodes can have the same share URI and different protocol options.
+    const seen = new Set();
+    let currentLines = rawCombinedLines.filter((node) => {
+        const key = typeof node === 'string' ? node : JSON.stringify(node);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
 
     if (!shouldKeepEmoji) {
-        currentLines = currentLines.map((line) => removeFlagEmoji(line));
+        currentLines = currentLines.map((node) => mapNodeUrl(node, removeFlagEmoji));
     }
 
     // --- 阶段 2: 核心转换引擎 (Logic Transformation Engine) ---
@@ -937,15 +964,21 @@ export async function generateCombinedNodeList(
     // --- 阶段 3: 后置格式化与增强 (Post-Formatting & Enhancement) ---
 
     // 3.1 YAML 兼容性净化
-    currentLines = currentLines.map((line) => sanitizeNodeForYaml(line));
+    currentLines = currentLines.map((node) => mapNodeUrl(node, sanitizeNodeForYaml));
 
     // 3.2 最终智能化补齐 (Flag Emoji)
     const finalLines = shouldKeepEmoji
-        ? currentLines.map((line) => addFlagEmoji(line))
+        ? currentLines.map((node) => mapNodeUrl(node, addFlagEmoji))
         : currentLines;
 
     // --- 阶段 4: 结果拼装与返回 ---
-    const finalNodeList = finalLines.join('\n');
+    if (context && profilePrefixSettings?.preserveClash) {
+        const offset = splitSubscriptionNodeLines(prependedContent).length;
+        context.clashNodeConfigs = getClashNodeConfigs(
+            finalLines.filter((node) => !nodeUrl(node).startsWith('#')), offset
+        );
+    }
+    const finalNodeList = finalLines.map(nodeUrl).join('\n');
     let result =
         finalNodeList.length > 0
             ? finalNodeList.endsWith('\n')
@@ -1243,7 +1276,7 @@ function filterNodes(nodes, rules, mode = 'exclude') {
 
     return nodes.filter((nodeLink) => {
         // [升级] 传统过滤引擎现在也支持元数据/ISO感知
-        const nodeInfo = parseNodeInfo(nodeLink);
+        const nodeInfo = parseNodeInfo(nodeUrl(nodeLink));
         const protocol = nodeInfo.protocol || '';
         const nodeName = nodeInfo.name || '';
         const regionZh = nodeInfo.region || '';

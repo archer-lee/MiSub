@@ -4,7 +4,8 @@
  * 支持 dialer-proxy、reality-opts 等特殊参数
  */
 
-import { urlsToClashProxies } from '../../utils/url-to-clash.js';
+import { urlsToClashOutputProxies } from '../../utils/url-to-clash.js';
+import { splitSubscriptionNodeLines } from '../../utils/clash-proxy.js';
 import { getUniqueName } from './name-utils.js';
 import { isMetaCore } from './user-agent-utils.js';
 import { DNS_PROXY_GROUP, resolveSafeDnsConfig } from './safe-dns.js';
@@ -48,11 +49,9 @@ function deepCleanControlChars(obj) {
     }
 
     if (typeof obj === 'object') {
-        const cleaned = {};
-        for (const [key, value] of Object.entries(obj)) {
-            cleaned[cleanControlChars(key)] = deepCleanControlChars(value);
-        }
-        return cleaned;
+        return Object.fromEntries(
+            Object.entries(obj).map(([key, value]) => [cleanControlChars(key), deepCleanControlChars(value)])
+        );
     }
 
     return obj;
@@ -135,9 +134,6 @@ function applyMihomoRelayDialerProxy(proxies, publicProxies, proxyGroups) {
 export function generateBuiltinClashConfig(nodeList, options = {}) {
     const {
         fileName = 'MiSub',
-        enableUdp = true,
-        enableTfo = false,
-        skipCertVerify = false,
         ruleLevel = 'std', // [New] 支持 base, std, full
         userAgent = '',
         hiddifyCompatible = false,
@@ -149,20 +145,16 @@ export function generateBuiltinClashConfig(nodeList, options = {}) {
     const isStashClient = /stash/i.test(userAgent || '');
 
     // 解析节点 URL 列表（先清理控制字符）。
-    const cleanedNodeList = cleanControlChars(nodeList);
-    const nodeUrls = String(cleanedNodeList || '')
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith('#'));
+    const nodeUrls = splitSubscriptionNodeLines(cleanControlChars(nodeList));
 
     // URL 输入继续走既有转换逻辑。
-    let proxies = urlsToClashProxies(nodeUrls, options);
+    let proxies = urlsToClashOutputProxies(nodeUrls, options);
 
     // 清理控制字符
     proxies = deepCleanControlChars(proxies);
 
     // 强制跳过证书验证
-    // (已在 urlsToClashProxies 中全局处理)
+    // (已在 urlsToClashOutputProxies 中全局处理)
 
     // 处理重名节点
     deduplicateNames(proxies);
@@ -277,14 +269,10 @@ export function generateBuiltinClashConfig(nodeList, options = {}) {
  * @param {string} nodeList - 节点列表
  * @returns {string} 仅包含 proxies 部分的 YAML
  */
-export function generateProxiesOnly(nodeList) {
-    const cleanedNodeList = cleanControlChars(nodeList);
-    const nodeUrls = cleanedNodeList
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line && !line.startsWith('#'));
+export function generateProxiesOnly(nodeList, options = {}) {
+    const nodeUrls = splitSubscriptionNodeLines(cleanControlChars(nodeList));
 
-    let proxies = urlsToClashProxies(nodeUrls);
+    let proxies = urlsToClashOutputProxies(nodeUrls, options);
 
     // 清理控制字符
     proxies = deepCleanControlChars(proxies);

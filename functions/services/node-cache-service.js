@@ -108,15 +108,14 @@ export async function getCache(storageAdapter, cacheKey) {
  * @param {string} cacheKey - 缓存键
  * @param {string} nodes - 节点列表字符串
  * @param {string[]} sources - 来源订阅名称列表
+ * @param {Object} [clashNodeConfigs] - Clash 源节点配置，按有效节点行号索引
  * @returns {Promise<boolean>}
  */
-export async function setCache(storageAdapter, cacheKey, nodes, sources = []) {
+export async function setCache(storageAdapter, cacheKey, nodes, sources = [], clashNodeConfigs) {
     try {
         const nodeCount = nodes.split('\n').filter((line) => line.trim()).length;
         if (isLikelyPartialAggregateNodeList(nodes)) {
-            console.warn(
-                `[Cache] Refusing to cache a likely partial aggregate node list for ${cacheKey}`
-            );
+            console.warn('[Cache] Refusing to cache a likely partial aggregate node list');
             return false;
         }
         const existing = await storageAdapter.get(cacheKey);
@@ -127,15 +126,13 @@ export async function setCache(storageAdapter, cacheKey, nodes, sources = []) {
                 .filter((line) => line.trim()).length;
         if (nodeCount === 0) {
             if (existingNodeCount > 0) {
-                console.warn(
-                    `[Cache] Refusing to overwrite non-empty cache ${cacheKey} with empty node list`
-                );
+                console.warn('[Cache] Refusing to overwrite non-empty cache with empty node list');
                 return false;
             }
         }
         if (isSuspiciousNodeCountDrop(existingNodeCount, nodeCount)) {
             console.warn(
-                `[Cache] Refusing to overwrite cache ${cacheKey} after suspicious node-count drop (${existingNodeCount} -> ${nodeCount})`
+                `[Cache] Refusing to overwrite aggregate cache after suspicious node-count drop (${existingNodeCount} -> ${nodeCount})`
             );
             return false;
         }
@@ -145,6 +142,7 @@ export async function setCache(storageAdapter, cacheKey, nodes, sources = []) {
             timestamp: Date.now(),
             nodeCount,
             sources,
+            ...(clashNodeConfigs && { clashNodeConfigs }),
         };
 
         // 计算 TTL（秒），使用 MAX_AGE 作为过期时间
