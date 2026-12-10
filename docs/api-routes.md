@@ -359,8 +359,10 @@
 
 ## 本地 Clash/Mihomo 订阅转换
 
-MiSub 默认在本地 Clash 输出中保留源 Clash YAML 的节点选项。节点仍会经过订阅源和订阅组的重命名、过滤及排序。需要沿用分享 URI 转换方式时，可以指定 `preserve-clash=false`。
+MiSub 生成本地 Clash 订阅时，默认以 Clash UA 请求上游并保留源 YAML 节点对象。订阅源显式配置的 User-Agent 优先。Clash 响应使用独立的聚合缓存和订阅源保护缓存。旧聚合缓存只在重新拉取无法生成完整结果时兜底，响应会标记 `X-Cache-Status: LEGACY-FALLBACK`。需要使用分享 URI 转换方式时，可加 `preserve-clash=false`。
 
-订阅链接可用 `udp`、`tfo`、`scv` 和 `rdns` 分别显式覆盖 UDP、TCP Fast Open、TLS 跳过验证和 WireGuard 远程 DNS 解析。各参数接受 `true` 或 `false`。省略参数时保留源节点值。全局 UDP 选项用于为缺少 UDP 值的分享 URI 提供默认值。已开启的全局跳过验证选项仍可生效，可用 `scv=false` 覆盖。
+订阅链接可用 `udp`、`tfo`、`scv`、`rdns` 显式覆盖 UDP、TCP Fast Open、TLS 跳过验证、WireGuard 远程 DNS。各参数接受 `true` 或 `false`。本地 Clash 输出保留未覆盖的节点值和缺省状态。已开启的全局跳过验证选项可以用 `scv=false` 覆盖。
 
-无法输出的 WireGuard 节点会被跳过，其原因和数量会出现在 `X-MiSub-Conversion-Warnings` 响应头。旧 URI 缓存仍可以生成兼容的 WireGuard 配置。此前未留存的高级选项会在重新获取源订阅后恢复。
+`X-MiSub-Clash-Node-Sources` 给出保留 YAML 节点和从 URI 重建节点的数量。`X-MiSub-Conversion-Warnings` 报告上游仅供应 URI、缓存回退、明确覆盖、无效地址和非标准 WireGuard 扩展等情况，只包含原因和计数。若上游只返回 URI，MiSub 能保留 URI 已携带的参数，未提供的源 YAML 字段只能从原始 YAML 订阅恢复。
+
+`url-test`、`fallback` 和 `load-balance` 的测速参数输出在策略组顶层。缺省测速地址为 `http://www.gstatic.com/generate_204`，缺省间隔为 300 秒。显式配置的顶层值优先。

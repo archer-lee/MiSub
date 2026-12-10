@@ -469,7 +469,7 @@ export async function handleMisubsSave(request, env) {
         try {
             const preserveKeys = (Array.isArray(finalMisubs) ? finalMisubs : [])
                 .filter((sub) => sub?.enableNodeCache === true)
-                .map((sub) => buildSubscriptionNodeCacheKey(sub));
+                .flatMap((sub) => [buildSubscriptionNodeCacheKey(sub), buildSubscriptionNodeCacheKey(sub, true)]);
             const cacheResult = await clearAllNodeCaches(storageAdapter, { preserveKeys });
             console.info(
                 `[API] Cleared ${cacheResult.cleared} node caches after subscription update, preserved ${cacheResult.skipped || 0}`

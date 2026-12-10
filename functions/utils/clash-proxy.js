@@ -46,6 +46,16 @@ export const xhttpReuseFields = {
     hKeepAlivePeriod: 'h-keep-alive-period',
 };
 
+export const hysteriaUriFields = {
+    protocol: 'string',
+    fingerprint: 'string',
+    ports: 'string',
+    obfs: 'string',
+    'fast-open': 'boolean',
+    'recv-window-conn': 'number',
+    'recv-window': 'number',
+};
+
 export function warnClashConversion(reason, options = {}) {
     // Only pass fixed reason codes. Node names, URLs and credentials are user data.
     if (options.onClashWarning) options.onClashWarning(reason);

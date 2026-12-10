@@ -17,6 +17,7 @@ import {
 } from '../config.js';
 import { createDisguiseResponse } from '../disguise-page.js';
 import {
+    CLASH_SOURCE_CACHE_VARIANT,
     generateCacheKey,
     setCache,
     isSuspiciousNodeCountDrop,
@@ -849,10 +850,18 @@ export async function handleMisubRequest(context) {
     }
 
     // === 缓存机制：快速响应客户端请求 ===
-    const cacheKey = generateCacheKey(
-        profileIdentifier ? 'profile' : 'token',
-        profileIdentifier || token
+    const retainClashOptions = !['false', '0'].includes(url.searchParams.get('preserve-clash'));
+    const renderClashLocally = targetFormat === 'clash' && (
+        useBuiltin || shouldRenderClashYamlProfileTemplateLocally({ isExternalMode, targetFormat, templateSource })
     );
+    const preferClashSource = renderClashLocally && retainClashOptions &&
+        targetMisubs.some((sub) => /^https?:\/\//i.test(sub?.url || ''));
+    const cacheType = profileIdentifier ? 'profile' : 'token';
+    const cacheIdentifier = profileIdentifier || token;
+    const legacyCacheKey = generateCacheKey(cacheType, cacheIdentifier);
+    const cacheKey = preferClashSource
+        ? generateCacheKey(cacheType, cacheIdentifier, CLASH_SOURCE_CACHE_VARIANT)
+        : legacyCacheKey;
 
     // 检查是否强制刷新（通过 URL 参数）
     const forceRefresh =
@@ -947,6 +956,7 @@ export async function handleMisubRequest(context) {
         const generationSettings = {
             ...effectivePrefixSettings,
             preserveClash: true,
+            preferClashSource,
             nodeTransform: { ...effectiveNodeTransform },
             name: subName,
             operators: Array.isArray(activeProfile?.operators) ? [...activeProfile.operators] : [],
@@ -1009,7 +1019,9 @@ export async function handleMisubRequest(context) {
         // 如果没有 HTTP 订阅源（纯手动节点/过期订阅组），则始终写入缓存
         const stats = context.generationStats;
         if (!stats?.sourceCount || stats.upstreamSuccessCount > 0) {
-            const cacheSaved = await setCache(storageAdapter, cacheKey, freshNodes, sourceNames, context.clashNodeConfigs);
+            const cacheSaved = await setCache(
+                storageAdapter, cacheKey, freshNodes, sourceNames, context.clashNodeConfigs, context.clashSourceWarnings
+            );
             const freshNodeCount = freshNodes.split('\n').filter((line) => line.trim()).length;
             const existingCache = cacheSaved ? null : await storageAdapter.get(cacheKey);
             const existingNodeCount =
@@ -1031,6 +1043,7 @@ export async function handleMisubRequest(context) {
                         '[MiSub Cache] Serving preserved aggregate cache after rejecting a suspicious refresh'
                     );
                     context.clashNodeConfigs = existingCache.clashNodeConfigs;
+                    context.clashSourceWarnings = existingCache.clashSourceWarnings;
                     return existingCache.nodes;
                 }
             }
@@ -1052,7 +1065,7 @@ export async function handleMisubRequest(context) {
             (sub) => sub?.enabled && typeof sub?.url === 'string' && !sub.url.startsWith('http')
         ).length;
 
-    const { combinedNodeList, cacheHeaders, clashNodeConfigs } = await resolveNodeListWithCache({
+    const { combinedNodeList, cacheHeaders, clashNodeConfigs, clashSourceWarnings } = await resolveNodeListWithCache({
         storageAdapter,
         cacheKey,
         forceRefresh,
@@ -1060,9 +1073,7 @@ export async function handleMisubRequest(context) {
         context,
         targetMisubsCount: targetMisubs.length,
         expectedNodeCount: expectedRemoteNodeCount,
-        refreshLegacyClashCache: targetFormat === 'clash' && targetMisubs.some(
-            (sub) => /^https?:\/\//i.test(sub?.url || '')
-        ),
+        legacyCacheKey: preferClashSource ? legacyCacheKey : undefined,
     });
 
     const shareUriList = exportShareUriList(combinedNodeList, clashNodeConfigs);
@@ -1073,19 +1084,17 @@ export async function handleMisubRequest(context) {
         ? { 'X-MiSub-Conversion-Warnings': `no-share-uri=${unsupportedShareNodes}` }
         : {};
 
-    const retainClashOptions = !['false', '0'].includes(url.searchParams.get('preserve-clash'));
     const readBoolean = (value) => {
         if (value === 'true' || value === '1') return true;
         if (value === 'false' || value === '0') return false;
         return undefined;
     };
     const clashOverrides = {
+        clashSourceWarnings,
+        skipCertVerifyOrigin: readBoolean(urlScv) !== undefined ? 'request' : 'settings',
         clashNodeConfigs: retainClashOptions ? clashNodeConfigs : undefined,
         addFlagEmoji: false,
-        legacyEnableUdp: shouldEnableUdp,
         remoteDnsResolve: readBoolean(url.searchParams.get('rdns')),
-        // The legacy setting defaults to true and is also saved by unrelated settings edits.
-        // Treat it as a URI fallback, since it cannot indicate consent to overwrite source YAML.
         enableUdp: readBoolean(urlUdp),
         enableTfo: readBoolean(urlTfo),
         skipCertVerify: readBoolean(urlScv) ?? (rawBuiltinSettings.builtinSkipCertVerify || undefined),
@@ -1203,7 +1212,7 @@ export async function handleMisubRequest(context) {
                             String(config.UpdateInterval || 24)
                         );
                     }
-                    Object.entries(rendered.headers || {}).forEach(([key, value]) =>
+                    Object.entries({ ...cacheHeaders, ...rendered.headers }).forEach(([key, value]) =>
                         responseHeaders.set(key, value)
                     );
                     return new Response(rendered.content, { headers: responseHeaders });

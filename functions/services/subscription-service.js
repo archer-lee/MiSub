@@ -18,7 +18,7 @@ import {
 import { runOperatorChain } from '../utils/operator-runner.js';
 import { createTimeoutFetch } from '../modules/utils.js';
 import { assertPublicNetworkUrl } from '../modules/security-utils.js';
-import { isSuspiciousNodeCountDrop } from './node-cache-service.js';
+import { CLASH_SOURCE_CACHE_VARIANT, isSuspiciousNodeCountDrop } from './node-cache-service.js';
 import { splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
 
 /**
@@ -356,22 +356,26 @@ export function parseSubscriptionUserInfoHeader(header) {
 /**
  * 构建单机场订阅源的保护性缓存 key
  */
-export function buildSubscriptionNodeCacheKey(sub = {}) {
+export function buildSubscriptionNodeCacheKey(sub = {}, preferClash = false) {
+    const prefix = preferClash
+        ? `node_cache_${CLASH_SOURCE_CACHE_VARIANT}_subscription_`
+        : 'node_cache_subscription_';
     const id = typeof sub.id === 'string' ? sub.id.trim() : '';
-    if (id) return `node_cache_subscription_${encodeURIComponent(id)}`;
+    if (id) return `${prefix}${encodeURIComponent(id)}`;
 
     const url = typeof sub.url === 'string' ? sub.url.trim() : '';
     let hash = 0;
     for (let i = 0; i < url.length; i++) {
         hash = ((hash << 5) - hash + url.charCodeAt(i)) | 0;
     }
-    return `node_cache_subscription_url_${Math.abs(hash).toString(36)}`;
+    return `${prefix}url_${Math.abs(hash).toString(36)}`;
 }
 
-async function readSubscriptionNodeCache(storage, sub) {
+async function readSubscriptionNodeCache(storage, sub, preferClash) {
     if (!storage?.get) return null;
     try {
-        const cached = await storage.get(buildSubscriptionNodeCacheKey(sub));
+        const cached = await storage.get(buildSubscriptionNodeCacheKey(sub, preferClash)) ??
+            (preferClash ? await storage.get(buildSubscriptionNodeCacheKey(sub)) : null);
         if (!cached || !Array.isArray(cached.nodes)) return null;
         const nodes = cached.nodes.map((url, index) => {
             const config = cached.clashNodeConfigs?.[index];
@@ -384,13 +388,13 @@ async function readSubscriptionNodeCache(storage, sub) {
     }
 }
 
-async function writeSubscriptionNodeCache(storage, sub, nodes) {
+async function writeSubscriptionNodeCache(storage, sub, nodes, preferClash) {
     if (!storage?.put) return false;
     const realNodes = Array.isArray(nodes) ? nodes.filter(isRealProxyNode) : [];
     if (realNodes.length === 0) return false;
 
     try {
-        await storage.put(buildSubscriptionNodeCacheKey(sub), {
+        await storage.put(buildSubscriptionNodeCacheKey(sub, preferClash), {
             nodes: realNodes.map(nodeUrl),
             clashNodeConfigs: getClashNodeConfigs(realNodes),
             nodeCount: realNodes.length,
@@ -737,6 +741,8 @@ export async function generateCombinedNodeList(
         (sub) => sub && sub.url && /^https?:\/\//i.test(sub.url) && !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url)
     );
     const limiter = createConcurrencyLimiter(FETCH_CONFIG.CONCURRENCY);
+    const sourceWarnings = new Map();
+    const onClashWarning = (reason) => sourceWarnings.set(reason, (sourceWarnings.get(reason) || 0) + 1);
     let upstreamSuccessCount = 0; // 追踪真正从远程拉取成功的订阅数（不含 per-sub 缓存回退）
 
     /**
@@ -761,10 +767,14 @@ export async function generateCombinedNodeList(
         const withPrefix = (nodes) => shouldPrepend
             ? nodes.map((node) => mapNodeUrl(node, (url) => prependNodeName(url, sub.name)))
             : nodes;
-        const parserOptions = { preserveClash: profilePrefixSettings?.preserveClash === true };
+        const preferClash = profilePrefixSettings?.preferClashSource === true;
+        const parserOptions = {
+            preserveClash: profilePrefixSettings?.preserveClash === true,
+            ...(preferClash && { onClashWarning }),
+        };
         const readCachedNodes = async () => {
             if (!cacheEnabled) return [];
-            const cached = await readSubscriptionNodeCache(storage, sub);
+            const cached = await readSubscriptionNodeCache(storage, sub, preferClash);
             const nodes = cached?.nodes || [];
             return parserOptions.preserveClash ? nodes : nodes.filter((node) => !node.clashOnly).map(nodeUrl);
         };
@@ -772,8 +782,9 @@ export async function generateCombinedNodeList(
         try {
             const customUserAgent =
                 typeof sub.customUserAgent === 'string' ? sub.customUserAgent.trim() : '';
-            const processedUserAgent = customUserAgent || getProcessedUserAgent(userAgent, sub.url);
-            const requestHeaders = { 'User-Agent': processedUserAgent };
+            const defaultUserAgent = getProcessedUserAgent(userAgent, sub.url);
+            const preferredUserAgent = customUserAgent ||
+                getProcessedUserAgent(userAgent, sub.url, { preferClash });
 
             // [Fetch Proxy] 获取单点订阅专属拉取代理前缀
             assertPublicNetworkUrl(sub.url);
@@ -790,47 +801,52 @@ export async function generateCombinedNodeList(
                 }
             }
 
-            if (sub.fetchProxy && typeof sub.fetchProxy === 'string' && sub.fetchProxy.trim()) {
-                requestUrl = buildFetchProxyUrl(sub.fetchProxy, sub.url, processedUserAgent);
+            const fetchNodes = async (upstreamUserAgent) => {
+                const upstreamUrl = typeof sub.fetchProxy === 'string' && sub.fetchProxy.trim()
+                    ? buildFetchProxyUrl(sub.fetchProxy, sub.url, upstreamUserAgent)
+                    : requestUrl;
+                const response = await fetchWithRetry(assertPublicNetworkUrl(upstreamUrl).toString(), {
+                    headers: {
+                        'User-Agent': upstreamUserAgent,
+                        ...(preferClash && !customUserAgent && upstreamUserAgent === preferredUserAgent && {
+                            Accept: 'application/yaml, text/yaml, application/x-yaml, */*',
+                        }),
+                    },
+                    redirect: 'follow',
+                    ...(skipCertVerify && {
+                        cf: {
+                            insecureSkipVerify: true,
+                            allowUntrusted: true,
+                            validateCertificate: false,
+                        },
+                    }),
+                });
+                if (!response.ok) return { response, nodes: [] };
+
+                const text = new TextDecoder('utf-8').decode(await response.arrayBuffer());
+                const nodes = parseNodeList(await decodeBase64Content(text), parserOptions);
+                return { response, nodes };
+            };
+
+            let { response, nodes: parsedNodes } = await fetchNodes(preferredUserAgent);
+            // Keep providers that only answer the generic UA working, and honor custom UAs.
+            if (parsedNodes.length === 0 && !customUserAgent && preferredUserAgent !== defaultUserAgent) {
+                const cachedNodes = await readCachedNodes();
+                if (cachedNodes.some((node) => node.clashProxy)) {
+                    onClashWarning('clash-source-cache-fallback');
+                    return withPrefix(cachedNodes);
+                }
+                ({ response, nodes: parsedNodes } = await fetchNodes(defaultUserAgent));
             }
-            requestUrl = assertPublicNetworkUrl(requestUrl).toString();
-
-            const response = await fetchWithRetry(requestUrl, {
-                headers: requestHeaders,
-                redirect: 'follow',
-                ...(skipCertVerify
-                    ? {
-                          cf: {
-                              insecureSkipVerify: true,
-                              allowUntrusted: true,
-                              validateCertificate: false,
-                          },
-                      }
-                    : {}),
-            });
-
             if (!response.ok) {
                 recordEmptyRuntimeInfo();
                 return withPrefix(await readCachedNodes());
             }
-            const buffer = await response.arrayBuffer();
-            let text = new TextDecoder('utf-8').decode(buffer);
 
-            text = await decodeBase64Content(text);
-
-            // 使用统一的 node-parser 解析，确保与预览一致的过滤规则 (UUID校验, Hysteria1过滤, SS加密校验等)
-            const parsedObjects = parseNodeList(text, parserOptions);
-
-            let fallbackParsedObjects = parsedObjects;
-            if (parsedObjects.length === 0) {
-                const fallbackText = await decodeBase64Content(encodeArrayBufferToBase64(buffer));
-                const fallbackNodes = parseNodeList(fallbackText, parserOptions);
-                if (fallbackNodes.length > 0) {
-                    fallbackParsedObjects = fallbackNodes;
-                }
+            if (preferClash && parsedNodes.length && !parsedNodes.some((node) => node.clashProxy)) {
+                onClashWarning('upstream-returned-share-uris');
             }
-
-            let validNodes = fallbackParsedObjects.map(({ url, clashProxy, clashOnly }) =>
+            let validNodes = parsedNodes.map(({ url, clashProxy, clashOnly }) =>
                 clashProxy ? { url, clashProxy, ...(clashOnly && { clashOnly }) } : url
             );
 
@@ -872,7 +888,7 @@ export async function generateCombinedNodeList(
             }
 
             if (cacheEnabled) {
-                await writeSubscriptionNodeCache(storage, sub, realNodes);
+                await writeSubscriptionNodeCache(storage, sub, realNodes, preferClash);
             }
 
             if (realNodes.length > 0) {
@@ -974,6 +990,7 @@ export async function generateCombinedNodeList(
     // --- 阶段 4: 结果拼装与返回 ---
     if (context && profilePrefixSettings?.preserveClash) {
         const offset = splitSubscriptionNodeLines(prependedContent).length;
+        context.clashSourceWarnings = Object.fromEntries(sourceWarnings);
         context.clashNodeConfigs = getClashNodeConfigs(
             finalLines.filter((node) => !nodeUrl(node).startsWith('#')), offset
         );
@@ -1398,20 +1415,4 @@ function adaptLegacyTransform(config) {
     }
 
     return ops;
-}
-
-/**
- * ArrayBuffer -> Base64 ??
- */
-function encodeArrayBufferToBase64(buffer) {
-    const bytes = new Uint8Array(buffer);
-    const chunkSize = 0x8000;
-    let binary = '';
-
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-        const chunk = bytes.subarray(i, i + chunkSize);
-        binary += String.fromCharCode(...chunk);
-    }
-
-    return btoa(binary);
 }

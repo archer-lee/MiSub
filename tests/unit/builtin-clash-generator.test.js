@@ -75,7 +75,7 @@ describe('Clash 内置生成器', () => {
         const parsed = yaml.load(result);
 
         expect(parsed.proxies[0].type).toBe('wireguard');
-        expect(parsed.proxies[0]['remote-dns-resolve']).toBe(true);
+        expect(parsed.proxies[0]).not.toHaveProperty('remote-dns-resolve');
     });
 
     it('不应在 Clash 输出中泄露内部 metadata 字段', () => {

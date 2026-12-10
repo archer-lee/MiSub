@@ -3,6 +3,7 @@ import {
     triggerBackgroundRefresh,
     createCacheHeaders,
     isLikelyPartialAggregateNodeList,
+    isSuspiciousNodeCountDrop,
 } from '../../services/node-cache-service.js';
 
 const refreshDebounce = new Map();
@@ -46,7 +47,7 @@ export async function resolveNodeListWithCache({
     context,
     targetMisubsCount,
     expectedNodeCount = 0,
-    refreshLegacyClashCache = false,
+    legacyCacheKey,
 }) {
     const { data: cachedData, status: cacheStatus } = forceRefresh
         ? { data: null, status: 'miss' }
@@ -54,6 +55,7 @@ export async function resolveNodeListWithCache({
 
     let combinedNodeList;
     let clashNodeConfigs;
+    let clashSourceWarnings;
     let cacheHeaders = {};
     const cacheLooksIncomplete =
         cachedData &&
@@ -68,17 +70,18 @@ export async function resolveNodeListWithCache({
         );
     }
 
-    const needsClashRefresh = refreshLegacyClashCache && cachedData && !cachedData.clashNodeConfigs;
-    if (cacheStatus === 'fresh' && canUseCachedData && !needsClashRefresh) {
+    if (cacheStatus === 'fresh' && canUseCachedData) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
         clashNodeConfigs = cachedData.clashNodeConfigs;
+        clashSourceWarnings = cachedData.clashSourceWarnings;
         cacheHeaders = createCacheHeaders('HIT', cachedNodeCount);
         populateCachedStats(context, cachedNodeCount, targetMisubsCount);
-    } else if (canUseCachedData && (needsClashRefresh || cacheStatus === 'stale' || cacheStatus === 'expired')) {
+    } else if (canUseCachedData && (cacheStatus === 'stale' || cacheStatus === 'expired')) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
         clashNodeConfigs = cachedData.clashNodeConfigs;
+        clashSourceWarnings = cachedData.clashSourceWarnings;
         cacheHeaders = createCacheHeaders('REFRESHING', cachedNodeCount);
 
         const lastRun = refreshDebounce.get(cacheKey);
@@ -91,11 +94,43 @@ export async function resolveNodeListWithCache({
     } else {
         combinedNodeList = await refreshNodes(false);
         clashNodeConfigs = context?.clashNodeConfigs;
-        cacheHeaders = createCacheHeaders(
-            'MISS',
-            combinedNodeList.split('\n').filter((line) => line.trim()).length
-        );
+        clashSourceWarnings = context?.clashSourceWarnings;
+        const freshCount = countCachedNodes({ nodes: combinedNodeList });
+        cacheHeaders = createCacheHeaders('MISS', freshCount);
+
+        // A legacy URI cache can bridge a failed upgrade, but never block a fresh YAML fetch.
+        const stats = context?.generationStats;
+        const needsFallback =
+            !stats?.upstreamSuccessCount ||
+            isCacheFarBelowExpected({ nodeCount: freshCount }, expectedNodeCount);
+        if (legacyCacheKey && needsFallback) {
+            const { data: legacy } = await getCache(storageAdapter, legacyCacheKey);
+            if (
+                hasUsableCachedNodes(legacy) &&
+                !isLikelyPartialAggregateNodeList(legacy.nodes) &&
+                !isCacheFarBelowExpected(legacy, expectedNodeCount)
+            ) {
+                const legacyCount = countCachedNodes(legacy);
+                const hasBetterLegacyCache =
+                    !freshCount ||
+                    isSuspiciousNodeCountDrop(legacyCount, freshCount) ||
+                    (!stats?.successCount && legacyCount >= freshCount);
+                if (hasBetterLegacyCache) {
+                    combinedNodeList = legacy.nodes;
+                    clashNodeConfigs = legacy.clashNodeConfigs;
+                    clashSourceWarnings = { 'legacy-aggregate-cache': 1 };
+                    cacheHeaders = createCacheHeaders('LEGACY-FALLBACK', legacyCount);
+                    populateCachedStats(context, legacyCount, targetMisubsCount);
+                }
+            }
+        }
     }
 
-    return { combinedNodeList, cacheHeaders, cacheStatus, ...(clashNodeConfigs && { clashNodeConfigs }) };
+    return {
+        combinedNodeList,
+        cacheHeaders,
+        cacheStatus,
+        ...(clashNodeConfigs && { clashNodeConfigs }),
+        ...(clashSourceWarnings && { clashSourceWarnings }),
+    };
 }

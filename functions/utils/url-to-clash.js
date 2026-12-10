@@ -4,7 +4,7 @@
 
 import { extractNodeMetadata } from '../modules/utils/metadata-extractor.js';
 import { isLocalProxyEndpoint } from './node-utils.js';
-import { normalizeWireGuardForClash, warnClashConversion, xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
+import { hysteriaUriFields, normalizeWireGuardForClash, warnClashConversion, xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
 import { parseNodeInfo } from '../modules/utils/geo-utils.js';
 
 const VIRTUAL_INFO_NODE_PASSWORD = '00000000-0000-0000-0000-000000000000';
@@ -284,7 +284,7 @@ function parseVlessUrl(url) {
             proxy['skip-cert-verify'] = insecure === '1' || insecure === 'true';
         }
         for (const key of ['encryption', 'fingerprint', 'packet-encoding']) {
-            if (params.get(key)) proxy[key] = params.get(key);
+            if (params.has(key)) proxy[key] = params.get(key);
         }
 
         // SNI (支持 sni 和 peer 两种参数名，Shadowrocket 使用 peer)
@@ -843,13 +843,24 @@ function parseHysteriaForClash(url) {
     if (!proxy) return null;
     const params = parseQueryParams(url);
     const { password, auth, ...fields } = proxy;
-    return {
+    const result = {
         ...fields,
         type: 'hysteria',
         name: extractName(url) || `Hysteria-${proxy.server}`,
         ...(password && { 'auth-str': password }),
-        ...(params.has('protocol') && { protocol: params.get('protocol') }),
     };
+    const alpn = params.get('alpn');
+    if (alpn) result.alpn = alpn.split(',').map((value) => value.trim());
+    for (const [key, type] of Object.entries(hysteriaUriFields)) {
+        const value = params.get(key);
+        if (value === null) continue;
+        if (type === 'string') result[key] = value;
+        if (type === 'number' && /^\d+$/.test(value)) result[key] = Number(value);
+        if (type === 'boolean' && ['0', '1', 'false', 'true'].includes(value)) {
+            result[key] = value === 'true' || value === '1';
+        }
+    }
+    return result;
 }
 
 /**
@@ -1024,7 +1035,7 @@ function parseTuicUrl(url) {
  * @param {string} url - WireGuard URL
  * @returns {Object|null} Clash 代理对象
  */
-function parseWireguardUrl(url) {
+function parseWireguardUrl(url, clashOutput) {
     try {
         // wireguard://privatekey@server:port?params#name
         const body = url.substring('wireguard://'.length);
@@ -1057,8 +1068,7 @@ function parseWireguardUrl(url) {
             server,
             port,
             'private-key': privateKey,
-            'remote-dns-resolve': true,
-            udp: true,
+            ...(!clashOutput && { 'remote-dns-resolve': true, udp: true }),
         };
 
         if (params.has('remote-dns-resolve')) {
@@ -1332,14 +1342,14 @@ function parseHttpsUrl(url, isTls = true) {
  * @param {string} url - SOCKS5 URL
  * @returns {Object|null} Clash 代理对象
  */
-function parseSocks5Url(url) {
+function parseSocks5Url(url, clashOutput) {
     try {
         // socks5://username:password@server:port?tls=1#name
         const body = url.substring(9);
         const atIndex = body.indexOf('@');
-        if (atIndex === -1) return null;
+        if (atIndex === -1 && !clashOutput) return null;
 
-        let userInfo = body.substring(0, atIndex);
+        const userInfo = atIndex < 0 ? '' : body.substring(0, atIndex);
         let serverPart = body.substring(atIndex + 1);
 
         const queryIndex = serverPart.indexOf('?');
@@ -1370,12 +1380,13 @@ function parseSocks5Url(url) {
             params.get('secure') === '1';
         const proxy = {
             name: name || `SOCKS5-${server}`,
-            type: useTls ? 'socks5-tls' : 'socks5',
+            type: useTls && !clashOutput ? 'socks5-tls' : 'socks5',
             server,
             port,
             username,
             password,
-            udp: false,
+            ...(!clashOutput && { udp: false }),
+            ...(useTls && clashOutput && { tls: true }),
         };
 
         if (params.get('sni')) {
@@ -1390,6 +1401,8 @@ function parseSocks5Url(url) {
             proxy['skip-cert-verify'] = true;
         }
 
+        const udp = params.get('udp');
+        if (['0', '1', 'true', 'false'].includes(udp)) proxy.udp = udp === 'true' || udp === '1';
         return proxy;
     } catch (e) {
         console.error('解析 SOCKS5 URL 失败:', e);
@@ -1495,7 +1508,7 @@ function parseSsdUrl(url) {
  * @param {string} url - 节点 URL
  * @returns {Object|null} Clash 代理对象
  */
-export function urlToClashProxy(url) {
+export function urlToClashProxy(url, { clashOutput = false } = {}) {
     if (!url || typeof url !== 'string') return null;
 
     if (/^mierus:\/\//i.test(url)) {
@@ -1546,7 +1559,7 @@ export function urlToClashProxy(url) {
     } else if (lowerUrl.startsWith('snell://')) {
         return parseSnellUrl(url);
     } else if (lowerUrl.startsWith('wireguard://')) {
-        return parseWireguardUrl(url);
+        return parseWireguardUrl(url, clashOutput);
     } else if (lowerUrl.startsWith('anytls://')) {
         return parseAnytlsUrl(url);
     } else if (lowerUrl.startsWith('https://')) {
@@ -1554,7 +1567,7 @@ export function urlToClashProxy(url) {
     } else if (lowerUrl.startsWith('http://')) {
         return parseHttpsUrl(url, false);
     } else if (lowerUrl.startsWith('socks5://')) {
-        return parseSocks5Url(url);
+        return parseSocks5Url(url, clashOutput);
     }
 
     // 不支持的协议
@@ -1579,7 +1592,7 @@ export function urlsToClashProxies(urls, options = {}) {
             } else if (options.clashOutput && /^hysteria:\/\//i.test(url)) {
                 proxy = parseHysteriaForClash(url);
             } else {
-                proxy = urlToClashProxy(url);
+                proxy = urlToClashProxy(url, { clashOutput: options.clashOutput });
             }
             if (!proxy) {
                 if (options.clashOutput) warnClashConversion('unsupported-or-invalid-uri', options);
@@ -1590,31 +1603,32 @@ export function urlsToClashProxies(urls, options = {}) {
                 if (!proxy) return null;
             }
 
-            // [URL 参数覆盖] 补全对 TFO/UDP/SCV 的映射
-            if (options.enableTfo !== undefined) proxy.tfo = options.enableTfo;
-
-            const enableUdp = options.enableUdp ??
-                (options.clashOutput && !original && proxy.udp === undefined ? options.legacyEnableUdp : undefined);
-            if (enableUdp !== undefined) {
-                const type = (proxy.type || '').toLowerCase();
-                const isNativeUdp = ['hysteria2', 'hy2', 'tuic', 'hysteria', 'wireguard'].includes(
-                    type
-                );
-
-                if (enableUdp) {
-                    proxy.udp = true;
-                } else if (options.clashOutput || !isNativeUdp) {
-                    proxy.udp = false;
-                } else {
-                    proxy.udp = true; // 原生 UDP 协议即便开关关闭也保持开启
+            if (options.clashOutput) {
+                const overrides = {
+                    udp: options.enableUdp,
+                    tfo: options.enableTfo,
+                    'skip-cert-verify': options.skipCertVerify,
+                    'remote-dns-resolve': proxy.type === 'wireguard' ? options.remoteDnsResolve : undefined,
+                };
+                for (const [field, value] of Object.entries(overrides)) {
+                    if (typeof value !== 'boolean' || Object.hasOwn(proxy, field) && proxy[field] === value) continue;
+                    proxy[field] = value;
+                    const origin = field === 'skip-cert-verify' ? options.skipCertVerifyOrigin || 'request' : 'request';
+                    options.onClashWarning?.(`override-${origin}-${field}`);
                 }
-            }
-
-            if (options.skipCertVerify || (options.clashOutput && options.skipCertVerify === false)) {
-                proxy['skip-cert-verify'] = options.skipCertVerify;
-            }
-            if (options.clashOutput && options.remoteDnsResolve !== undefined && proxy.type === 'wireguard') {
-                proxy['remote-dns-resolve'] = options.remoteDnsResolve;
+                if (proxy.type === 'wireguard' && ['wnoise', 'wnoisecount', 'wnoisedelay', 'wpayloadsize']
+                    .some((field) => Object.hasOwn(proxy, field))) {
+                    warnClashConversion('wireguard-nonstandard-noise-options', options);
+                }
+            } else {
+                if (options.enableTfo !== undefined) proxy.tfo = options.enableTfo;
+                if (options.enableUdp !== undefined) {
+                    const isNativeUdp = ['hysteria2', 'hy2', 'tuic', 'hysteria', 'wireguard'].includes(
+                        (proxy.type || '').toLowerCase()
+                    );
+                    proxy.udp = Boolean(options.enableUdp || isNativeUdp);
+                }
+                if (options.skipCertVerify) proxy['skip-cert-verify'] = true;
             }
 
             if (options.supportX25519mlkem768 !== undefined && proxy['reality-opts']) {
@@ -1639,11 +1653,12 @@ export function urlsToClashProxies(urls, options = {}) {
                 proxy.name = `${proxy.metadata.flag} ${proxy.name}`;
             }
 
+            if (isVirtualInfoProxy(proxy)) return proxy;
+            if (isLocalProxyEndpoint(proxy)) return null;
+            if (options.clashOutput) options.onClashNode?.(original ? 'yaml' : 'uri');
             return proxy;
         })
-        .filter(
-            (proxy) => proxy !== null && (isVirtualInfoProxy(proxy) || !isLocalProxyEndpoint(proxy))
-        );
+        .filter(Boolean);
 }
 
 /**

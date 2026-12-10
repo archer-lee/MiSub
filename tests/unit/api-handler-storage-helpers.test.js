@@ -59,7 +59,8 @@ vi.mock('../../functions/modules/notifications.js', () => ({
     checkAndNotify: vi.fn().mockResolvedValue(null),
 }));
 
-vi.mock('../../functions/services/node-cache-service.js', () => ({
+vi.mock('../../functions/services/node-cache-service.js', async (importOriginal) => ({
+    ...(await importOriginal()),
     clearAllNodeCaches: (...args) => clearAllNodeCaches(...args),
 }));
 
@@ -189,7 +190,7 @@ describe('api-handler storage helper usage', () => {
 
         expect(response.status).toBe(200);
         expect(clearAllNodeCaches).toHaveBeenCalledWith(expect.any(Object), {
-            preserveKeys: ['node_cache_subscription_sub-enabled'],
+            preserveKeys: ['node_cache_subscription_sub-enabled', 'node_cache_clash-v2_subscription_sub-enabled'],
         });
         expect(infoSpy).toHaveBeenCalledWith(
             '[API] Cleared 0 node caches after subscription update, preserved 0'

@@ -20,6 +20,7 @@ import { base64EncodeUtf8 } from '../modules/utils.js';
 import yaml from 'js-yaml';
 import { urlsToClashOutputProxies } from '../utils/url-to-clash.js';
 import { exportShareUriList, splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
+import { renderClashProxyGroup } from '../modules/subscription/clash-proxy-groups.js';
 import { resolveSafeDnsConfig } from '../modules/subscription/safe-dns.js';
 
 function getTemplateExtension(templateUrl) {
@@ -99,6 +100,9 @@ export function renderClashYamlProfileTemplate(templateText, nodeList, options =
                 proxyGroup: '🌐 DNS 出口',
             }),
             proxies,
+            ...(Array.isArray(config['proxy-groups']) && {
+                'proxy-groups': config['proxy-groups'].map(renderClashProxyGroup),
+            }),
         },
         {
             indent: 2,
@@ -159,10 +163,12 @@ export class ProcessorService {
             userInfoHeader,
         } = options || {};
 
-        const warnings = new Map();
+        const warnings = new Map(Object.entries(requestedBuiltinOptions.clashSourceWarnings || {}));
+        const sourceCounts = { yaml: 0, uri: 0 };
         const builtinOptions = targetFormat === 'clash'
             ? {
                   ...requestedBuiltinOptions,
+                  onClashNode(source) { sourceCounts[source]++; },
                   onClashWarning(reason) {
                       warnings.set(reason, (warnings.get(reason) || 0) + 1);
                   },
@@ -216,7 +222,8 @@ export class ProcessorService {
                     ...(targetFormat === 'clash' && {
                         clashNodeConfigs: builtinOptions.clashNodeConfigs,
                         enableTfo: builtinOptions.enableTfo,
-                        legacyEnableUdp: builtinOptions.legacyEnableUdp,
+                        skipCertVerifyOrigin: builtinOptions.skipCertVerifyOrigin,
+                        onClashNode: builtinOptions.onClashNode,
                         remoteDnsResolve: builtinOptions.remoteDnsResolve,
                         addFlagEmoji: builtinOptions.addFlagEmoji,
                         onClashWarning: builtinOptions.onClashWarning,
@@ -288,6 +295,9 @@ export class ProcessorService {
                 contentType = 'application/json; charset=utf-8';
         }
 
+        if (targetFormat === 'clash') {
+            headers['X-MiSub-Clash-Node-Sources'] = `yaml=${sourceCounts.yaml}, uri=${sourceCounts.uri}`;
+        }
         if (warnings.size) {
             headers['X-MiSub-Conversion-Warnings'] = [...warnings]
                 .map(([reason, count]) => `${reason}=${count}`).join(', ');

@@ -14,6 +14,8 @@ import { extractSingboxNodes } from './singbox-to-url.js';
 import { validateSS2022Node, fixSS2022Node } from './ss2022-validator.js';
 import { extractNodeMetadata } from './metadata-extractor.js';
 
+const clashYamlSchema = yaml.CORE_SCHEMA.extend({ implicit: [yaml.types.merge] });
+
 /**
  * 支持的节点协议正则表达式
  */
@@ -214,7 +216,7 @@ function extractNodes(text, options = {}) {
     const lowerText = text.toLowerCase();
     if (/\bprox(?:ies|y)\s*["']?\s*:/.test(lowerText)) {
         try {
-            const yamlObj = yaml.load(text);
+            const yamlObj = yaml.load(text, { schema: options.preserveClash ? clashYamlSchema : yaml.DEFAULT_SCHEMA });
             const proxies = yamlObj?.proxies || yamlObj?.Proxy;
 
             if (Array.isArray(proxies)) {

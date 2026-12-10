@@ -76,7 +76,8 @@ export function isValidBase64(str) {
  * @param {string} url - 请求URL（可选）
  * @returns {string} - 处理后的用户代理字符串
  */
-export function getProcessedUserAgent(originalUserAgent, url = '') {
+export function getProcessedUserAgent(originalUserAgent, url = '', { preferClash = false } = {}) {
+    if (preferClash) return 'clash-verge/v2.4.3';
     if (!originalUserAgent) return originalUserAgent;
 
     const rawUrl = typeof url === 'string' ? url : '';

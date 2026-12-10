@@ -1,4 +1,4 @@
-import { xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
+import { hysteriaUriFields, xhttpPaddingFields, xhttpReuseFields } from './clash-proxy.js';
 
 function base64Encode(str) {
     return btoa(unescape(encodeURIComponent(str)));
@@ -195,7 +195,10 @@ export function convertClashProxyToUrl(proxy) {
         if (type === 'vless') {
             const uuid = proxy.uuid || proxy.UUID;
             if (!uuid) return null;
-            const params = [`encryption=${encodeURIComponent(proxy.encryption || 'none')}`];
+            const params = [];
+            if (typeof proxy.encryption === 'string') {
+                params.push(`encryption=${encodeURIComponent(proxy.encryption)}`);
+            }
             for (const key of ['packet-encoding', 'fingerprint']) {
                 if (proxy[key]) params.push(`${key}=${encodeURIComponent(proxy[key])}`);
             }
@@ -278,7 +281,8 @@ export function convertClashProxyToUrl(proxy) {
                 params.push(`fp=${encodeURIComponent(proxy['client-fingerprint'])}`);
             if (proxy['dialer-proxy'])
                 params.push(`dp=${encodeURIComponent(proxy['dialer-proxy'])}`);
-            return `vless://${uuid}@${uriServer}:${port}?${params.join('&')}#${encodeURIComponent(name)}`;
+            const query = params.length ? `?${params.join('&')}` : '';
+            return `vless://${uuid}@${uriServer}:${port}${query}#${encodeURIComponent(name)}`;
         }
 
         if (type === 'hysteria2' || type === 'hy2' || type === 'hy') {
@@ -309,7 +313,10 @@ export function convertClashProxyToUrl(proxy) {
         if (type === 'hysteria') {
             const params = [];
             const password = proxy['auth-str'] || proxy.password || proxy.auth || '';
-            if (proxy.protocol === 'udp') params.push('protocol=udp');
+            for (const field of Object.keys(hysteriaUriFields)) {
+                if (Object.hasOwn(proxy, field)) params.push(`${field}=${encodeURIComponent(proxy[field])}`);
+            }
+            if (proxy.alpn) params.push(`alpn=${encodeURIComponent(proxy.alpn)}`);
             if (proxy.sni !== undefined) params.push(`sni=${encodeURIComponent(proxy.sni)}`);
             if (proxy.skipCertVerify || proxy['skip-cert-verify']) params.push('insecure=1');
             if (proxy.up || proxy['up-mbps']) params.push(`up=${proxy.up || proxy['up-mbps']}`);
@@ -324,7 +331,12 @@ export function convertClashProxyToUrl(proxy) {
                 proxy.username && proxy.password
                     ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
                     : '';
-            return `socks5://${auth}${server}:${port}#${encodeURIComponent(name)}`;
+            const params = new URLSearchParams();
+            for (const field of ['udp', 'tls']) {
+                if (typeof proxy[field] === 'boolean') params.set(field, String(proxy[field]));
+            }
+            const query = params.size ? `?${params}` : '';
+            return `socks5://${auth}${uriServer}:${port}${query}#${encodeURIComponent(name)}`;
         }
 
         if (type === 'http') {

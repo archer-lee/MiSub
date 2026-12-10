@@ -44,21 +44,24 @@ export function isLikelyPartialAggregateNodeList(nodes) {
     return hasTrafficNode && hasUuidNamedNode;
 }
 
+// Version the negotiated Clash responses separately from generic URI responses.
+export const CLASH_SOURCE_CACHE_VARIANT = 'clash-v2';
+
 /**
  * 生成缓存键
  * @param {string} type - 缓存类型 ('profile' | 'token')
  * @param {string} identifier - 标识符
  * @returns {string} 缓存键
  */
-export function generateCacheKey(type, identifier) {
-    return `${CACHE_CONFIG.KEY_PREFIX}${type}_${identifier}`;
+export function generateCacheKey(type, identifier, variant) {
+    return `${CACHE_CONFIG.KEY_PREFIX}${variant ? `${variant}_` : ''}${type}_${identifier}`;
 }
 
 function isSubscriptionNodeCacheKey(key) {
     return (
         typeof key === 'string' &&
         (key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}subscription_`) ||
-            key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}subscription_url_`))
+            key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}${CLASH_SOURCE_CACHE_VARIANT}_subscription_`))
     );
 }
 
@@ -111,7 +114,7 @@ export async function getCache(storageAdapter, cacheKey) {
  * @param {Object} [clashNodeConfigs] - Clash 源节点配置，按有效节点行号索引
  * @returns {Promise<boolean>}
  */
-export async function setCache(storageAdapter, cacheKey, nodes, sources = [], clashNodeConfigs) {
+export async function setCache(storageAdapter, cacheKey, nodes, sources = [], clashNodeConfigs, clashSourceWarnings) {
     try {
         const nodeCount = nodes.split('\n').filter((line) => line.trim()).length;
         if (isLikelyPartialAggregateNodeList(nodes)) {
@@ -143,6 +146,7 @@ export async function setCache(storageAdapter, cacheKey, nodes, sources = [], cl
             nodeCount,
             sources,
             ...(clashNodeConfigs && { clashNodeConfigs }),
+            ...(clashSourceWarnings && { clashSourceWarnings }),
         };
 
         // 计算 TTL（秒），使用 MAX_AGE 作为过期时间
@@ -316,22 +320,15 @@ export async function clearAllNodeCaches(storageAdapter, options = {}) {
  */
 export async function invalidateCaches(storageAdapter, profileIds = [], token = null) {
     let clearedCount = 0;
+    const identifiers = profileIds.map((id) => ['profile', id]);
+    if (token) identifiers.push(['token', token]);
 
-    // 清除 Profile 缓存
-    for (const profileId of profileIds) {
-        const cacheKey = generateCacheKey('profile', profileId);
-        if (await clearCache(storageAdapter, cacheKey)) {
-            clearedCount++;
+    for (const [type, id] of identifiers) {
+        for (const variant of [undefined, CLASH_SOURCE_CACHE_VARIANT]) {
+            if (await clearCache(storageAdapter, generateCacheKey(type, id, variant))) {
+                clearedCount++;
+            }
         }
     }
-
-    // 清除 Token 缓存（主订阅）
-    if (token) {
-        const cacheKey = generateCacheKey('token', token);
-        if (await clearCache(storageAdapter, cacheKey)) {
-            clearedCount++;
-        }
-    }
-
     return clearedCount;
 }

@@ -19,6 +19,7 @@ import {
     pruneProxyGroups,
 } from './builtin-rules-provider.js';
 import yaml from 'js-yaml';
+import { renderClashProxyGroup } from './clash-proxy-groups.js';
 
 /**
  * 清理字符串中的控制字符（保留换行和制表符）
@@ -30,31 +31,6 @@ function cleanControlChars(str) {
     // 移除控制字符，但保留换行(\n)、回车(\r)、制表符(\t)
     // eslint-disable-next-line no-control-regex
     return str.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
-}
-
-/**
- * 递归清理对象中所有字符串的控制字符
- * @param {any} obj - 输入对象
- * @returns {any} 清理后的对象
- */
-function deepCleanControlChars(obj) {
-    if (obj === null || obj === undefined) return obj;
-
-    if (typeof obj === 'string') {
-        return cleanControlChars(obj);
-    }
-
-    if (Array.isArray(obj)) {
-        return obj.map((item) => deepCleanControlChars(item));
-    }
-
-    if (typeof obj === 'object') {
-        return Object.fromEntries(
-            Object.entries(obj).map(([key, value]) => [cleanControlChars(key), deepCleanControlChars(value)])
-        );
-    }
-
-    return obj;
 }
 
 /**
@@ -148,10 +124,9 @@ export function generateBuiltinClashConfig(nodeList, options = {}) {
     const nodeUrls = splitSubscriptionNodeLines(cleanControlChars(nodeList));
 
     // URL 输入继续走既有转换逻辑。
-    let proxies = urlsToClashOutputProxies(nodeUrls, options);
-
-    // 清理控制字符
-    proxies = deepCleanControlChars(proxies);
+    const proxies = urlsToClashOutputProxies(nodeUrls, options);
+    // js-yaml escapes protocol values. Clean display names before building groups.
+    for (const proxy of proxies) proxy.name = cleanControlChars(proxy.name);
 
     // 强制跳过证书验证
     // (已在 urlsToClashOutputProxies 中全局处理)
@@ -228,7 +203,7 @@ export function generateBuiltinClashConfig(nodeList, options = {}) {
                 'subscription-url': options.managedConfigUrl || '',
             },
 
-            'proxy-groups': proxyGroups,
+            'proxy-groups': proxyGroups.map(renderClashProxyGroup),
             ...(Object.keys(ruleProviders).length ? { 'rule-providers': ruleProviders } : {}),
             rules: clashRules,
         };
@@ -272,10 +247,9 @@ export function generateBuiltinClashConfig(nodeList, options = {}) {
 export function generateProxiesOnly(nodeList, options = {}) {
     const nodeUrls = splitSubscriptionNodeLines(cleanControlChars(nodeList));
 
-    let proxies = urlsToClashOutputProxies(nodeUrls, options);
-
-    // 清理控制字符
-    proxies = deepCleanControlChars(proxies);
+    const proxies = urlsToClashOutputProxies(nodeUrls, options);
+    // js-yaml escapes protocol values. Clean display names before building groups.
+    for (const proxy of proxies) proxy.name = cleanControlChars(proxy.name);
 
     // 处理重名节点
     deduplicateNames(proxies);
