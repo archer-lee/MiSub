@@ -5,6 +5,7 @@
     const { t } = useI18n();
 
     const props = defineProps({
+        localSource: Boolean,
         editingSubscription: {
             type: Object,
             required: true,
@@ -14,7 +15,7 @@
 
 <template>
     <!-- User-Agent -->
-    <div>
+    <div v-if="!localSource">
         <label for="sub-edit-ua" class="block text-sm font-medium text-gray-700 dark:text-gray-300">
             {{ t('subscriptions.uaLabel') }}
             <span class="text-xs text-gray-500 ml-2">{{ t('subscriptions.optionalDefault') }}</span>
@@ -77,7 +78,7 @@
 
     <!-- 开关选项 -->
     <div class="space-y-3 pt-2 border-t border-gray-100 dark:border-gray-700">
-        <div class="flex items-center justify-between gap-4">
+        <div v-if="!localSource" class="flex items-center justify-between gap-4">
             <div>
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{
                     t('subscriptions.nodeCacheTitle')

@@ -1,4 +1,4 @@
-import { isSubscriptionSource } from '../../shared/subscription-source.js';
+import { isSubscriptionSource, isUploadedSubscription } from '../../shared/subscription-source.js';
 import { ref } from 'vue';
 import { useToastStore } from '../stores/toast.js';
 import { generateSubscriptionId } from '../utils/id.js';
@@ -19,6 +19,7 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }) {
             url: '',
             enabled: true,
             exclude: '',
+            excludeDirect: false,
             customUserAgent: '',
             fetchProxy: '',
             enableNodeCache: false,
@@ -67,7 +68,11 @@ export function useSubscriptionForms({ addSubscription, updateSubscription }) {
         }
 
         if (isNew.value) {
-            addSubscription({ ...editingSubscription.value, id: generateSubscriptionId() });
+            const source = editingSubscription.value;
+            addSubscription({
+                ...source,
+                id: isUploadedSubscription(source) ? source.id : generateSubscriptionId(),
+            });
         } else {
             updateSubscription(editingSubscription.value);
         }

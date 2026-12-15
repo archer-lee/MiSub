@@ -67,6 +67,10 @@ export function renderSourceClashConfig(nodeList, options) {
 
     // Keep primary names stable even when its position in the user's node order is last.
     const renamed = new Map();
+    for (const { id, excludedDirect } of sources) {
+        if (excludedDirect?.length)
+            renamed.set(id, new Map(excludedDirect.map((name) => [name, 'DIRECT'])));
+    }
     const entries = [];
     const ranks = new Map(sources.map(({ id }, i) => [id, i]));
     // The URI is only an operator transport. A validated YAML node already has
@@ -115,7 +119,7 @@ export function renderSourceClashConfig(nodeList, options) {
     const rules = [];
     let finalRule;
     const groupNames = new Set();
-    for (const { id, config, names: originalNames } of configs) {
+    for (const { id, config, names: originalNames, excludedDirect } of configs) {
         const known = new Set(originalNames);
         const resolve = (name) => (known.has(name) ? renamed.get(id)?.get(name) : name);
         const { rules: sourceRules, ...rest } = structuredClone(config);
@@ -128,7 +132,11 @@ export function renderSourceClashConfig(nodeList, options) {
         }
         for (const group of rest['proxy-groups'] || []) {
             if (!Array.isArray(group.proxies)) continue;
-            group.proxies = group.proxies.map(resolve).filter(Boolean);
+            const members = group.proxies.map(resolve).filter(Boolean);
+            // Several excluded exits may now resolve to the same DIRECT member.
+            group.proxies = excludedDirect?.length
+                ? members.filter((name, i) => name !== 'DIRECT' || i === members.indexOf('DIRECT'))
+                : members;
             if (
                 !group.proxies.length &&
                 !group.use?.length &&
@@ -141,7 +149,10 @@ export function renderSourceClashConfig(nodeList, options) {
         for (const [key, list] of Object.entries(rest['sub-rules'] || {})) {
             rest['sub-rules'][key] = list.map((rule) => rewriteRule(rule, resolve)).filter(Boolean);
         }
-        for (const provider of Object.values(rest['proxy-providers'] || {})) {
+        for (const provider of [
+            ...Object.values(rest['proxy-providers'] || {}),
+            ...Object.values(rest['rule-providers'] || {}),
+        ]) {
             if (provider.proxy) provider.proxy = resolve(provider.proxy);
         }
         mergeDefaults(result, rest);

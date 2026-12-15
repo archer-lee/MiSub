@@ -9,6 +9,10 @@ import yaml from 'js-yaml';
 import { handleMisubRequest } from '../../functions/modules/subscription/main-handler.js';
 import { renderSourceClashConfig } from '../../functions/modules/subscription/source-clash-config.js';
 import { handleParseSubscription } from '../../functions/modules/parse-subscription-handler.js';
+import { generateCombinedNodeList } from '../../functions/services/subscription-service.js';
+import { generateProxiesOnly } from '../../functions/modules/subscription/builtin-clash-generator.js';
+import { exportShareUriList } from '../../functions/utils/clash-proxy.js';
+import { fetchSubscriptionNodes } from '../../functions/modules/subscription/node-fetcher.js';
 import { SettingsCache, StorageFactory } from '../../functions/storage-adapter.js';
 
 const main = `
@@ -19,10 +23,12 @@ dns:
   nameserver: [1.1.1.1]
 proxies:
   - { name: A, type: trojan, password: sample, server: a.example.org, port: 443, udp: false, skip-cert-verify: false, alpn: [h2] }
+  - { name: LocalExit, type: direct, udp: false }
 proxy-groups:
-  - { name: Select, type: select, proxies: [A, DIRECT] }
+  - { name: Select, type: select, proxies: [A, LocalExit, DIRECT] }
 rules:
   - DOMAIN,one.example.org,A
+  - DOMAIN,local.example.org,LocalExit
   - MATCH,Select
 `;
 const other = `
@@ -35,9 +41,10 @@ dns:
   enhanced-mode: fake-ip
 proxies:
   - { name: A, type: trojan, password: sample, server: b.example.org, port: 443 }
+  - { name: LocalExit, type: direct }
 proxy-groups:
   - { name: Select, type: select, proxies: [REJECT] }
-  - { name: Backup, type: select, proxies: [A] }
+  - { name: Backup, type: select, proxies: [A, LocalExit] }
 rules:
   - DOMAIN,one.example.org,REJECT
   - DOMAIN,two.example.org,A
@@ -56,7 +63,7 @@ it('validates file sources separately from node imports', async () => {
             body: JSON.stringify({ content: main, asSubscription: true }),
         })
     );
-    expect((await response.json()).data).toEqual({ isClash: true, totalCount: 1 });
+    expect((await response.json()).data).toEqual({ isClash: true, totalCount: 2 });
 });
 
 it.each(['kv', 'd1'])(
@@ -149,14 +156,20 @@ it.each(['kv', 'd1'])(
                     'enhanced-mode': 'fake-ip',
                 },
                 'proxy-groups': [
-                    { name: 'Select', proxies: ['A', 'DIRECT'] },
-                    { name: 'Backup', proxies: ['A (2)'] },
+                    { name: 'Select', proxies: ['A', 'LocalExit', 'DIRECT'] },
+                    { name: 'Backup', proxies: ['A (2)', 'LocalExit (2)'] },
                 ],
-                rules: ['DOMAIN,one.example.org,A', 'DOMAIN,two.example.org,A (2)', 'MATCH,Select'],
+                rules: [
+                    'DOMAIN,one.example.org,A',
+                    'DOMAIN,local.example.org,LocalExit',
+                    'DOMAIN,two.example.org,A (2)',
+                    'MATCH,Select',
+                ],
             });
             expect(result.proxies).toEqual([
                 { ...yaml.load(other).proxies[0], name: 'A (2)' },
-                yaml.load(main).proxies[0],
+                { name: 'LocalExit (2)', type: 'direct' },
+                ...yaml.load(main).proxies,
             ]);
             expect(await (await request('merge')).text()).toBe(content);
             expect(upstream).toHaveBeenCalledTimes(1);
@@ -168,6 +181,20 @@ it.each(['kv', 'd1'])(
             expect(yaml.load(await (await request('local')).text())['mixed-port']).toBe(7899);
             upstream.mockImplementation(async () => new Response('', { status: 403 }));
             expect(await (await request('merge', '&refresh=1')).text()).toBe(content);
+            // Change the source option while the remote is offline. Cached nodes
+            // must respect the current selection and keep unrelated sources intact.
+            const remote = await storage.getSubscriptionById('remote');
+            await storage.putAllSubscriptions(
+                (await storage.getAllSubscriptions()).map((s) =>
+                    s.id === remote.id ? { ...s, excludeDirect: true } : s
+                )
+            );
+            const filtered = yaml.load(await (await request('merge', '&refresh=1')).text());
+            expect(filtered.proxies.filter((p) => p.type === 'direct')).toEqual([
+                { name: 'LocalExit', type: 'direct' },
+            ]);
+            expect(filtered['proxy-groups'][0].proxies).toEqual(['A', 'DIRECT']);
+            expect(filtered.rules).toContain('DOMAIN,local.example.org,DIRECT');
             if (process.env.MIHOMO_BINARY) {
                 const dir = mkdtempSync(join(tmpdir(), 'misub-merge-'));
                 try {
@@ -263,4 +290,84 @@ it.each([false, true])('keeps original names, suffixes and metadata with merge=%
         nodes[2],
     ]);
     expect(nodes[0].name).toBe(name);
+});
+
+it.each([false, true])(
+    'filters direct by type for preview and built-in Clash, excludeDirect=%s',
+    async (excludeDirect) => {
+        const uploadContent = yaml.dump({
+            proxies: [
+                { name: 'Home', type: 'direct', 'interface-name': 'eth0' },
+                { name: 'Office', type: 'direct' },
+                { ...yaml.load(main).proxies[0], name: '直连专线' },
+            ],
+        });
+        const sub = {
+            id: 'local',
+            url: 'upload://local',
+            uploadContent,
+            enabled: true,
+            excludeDirect,
+            exclude: 'keep:proto:trojan',
+        };
+        const preview = await fetchSubscriptionNodes(
+            sub.url,
+            'test',
+            'Mihomo',
+            null,
+            false,
+            sub.exclude,
+            null,
+            false,
+            false,
+            false,
+            uploadContent,
+            excludeDirect
+        );
+        const expected = excludeDirect ? ['直连专线'] : ['Home', 'Office', '直连专线'];
+        expect(preview.nodes.map((node) => node.name)).toEqual(expected);
+        const context = {};
+        const nodes = await generateCombinedNodeList(
+            context,
+            { enableFlagEmoji: false },
+            'Mihomo',
+            [sub],
+            '',
+            {
+                preserveClash: true,
+                preferClashSource: true,
+                enableSubscriptions: false,
+                operators: [{ type: 'dedup', params: {} }],
+            }
+        );
+        const output = yaml.load(
+            generateProxiesOnly(nodes, {
+                clashNodeConfigs: context.clashNodeConfigs,
+                addFlagEmoji: false,
+            })
+        );
+        expect(output.proxies.map((node) => node.name)).toEqual(expected);
+        if (!excludeDirect)
+            expect(output.proxies[0]).toEqual({
+                name: 'Home',
+                type: 'direct',
+                'interface-name': 'eth0',
+            });
+        expect(exportShareUriList(nodes, context.clashNodeConfigs).trim()).toMatch(
+            /^trojan:\/\/[^\n]+$/
+        );
+    }
+);
+
+it('accepts a file with only a named direct outbound', async () => {
+    const response = await handleParseSubscription(
+        new Request('https://example.org', {
+            method: 'POST',
+            body: JSON.stringify({
+                content: 'proxies: [{type: direct, name: Home}]',
+                asSubscription: true,
+            }),
+        })
+    );
+    expect((await response.json()).data).toEqual({ isClash: true, totalCount: 1 });
 });

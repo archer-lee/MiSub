@@ -1,6 +1,7 @@
 import { isLocalProxyEndpoint } from './node-utils.js';
 
 const clashProxyTypes = new Set([
+    'direct',
     'ss',
     'ssr',
     'socks5',
@@ -100,11 +101,11 @@ export function readClashProxy(proxy) {
         if (!peers.every((peer) => peer && validEndpoint(peer) && !isLocalProxyEndpoint(peer))) {
             return null;
         }
-    } else if (!validEndpoint(proxy)) {
+    } else if (type !== 'direct' && !validEndpoint(proxy)) {
         return null;
     }
 
-    if (isLocalProxyEndpoint(proxy)) return null;
+    if (type !== 'direct' && isLocalProxyEndpoint(proxy)) return null;
 
     // Bound expansion of YAML aliases and reject keys unsafe to copy into JS objects.
     let remaining = 10000;
@@ -233,4 +234,26 @@ export function exportShareUriList(nodeList, clashNodeConfigs) {
             return !trimmed || trimmed.startsWith('#') || !clashNodeConfigs[index++]?.clashOnly;
         })
         .join('\n');
+}
+
+// Direct outbounds are routing targets, not remote servers. Keep them out of
+// name/region filters and host:port deduplication, retaining their positions.
+export function separateDirectNodes(nodes) {
+    const direct = [];
+    const regular = nodes.filter((node, index) => {
+        if (node.clashProxy?.type !== 'direct') return true;
+        direct.push({ node, index });
+        return false;
+    });
+    function restore(filtered) {
+        if (!direct.length) return filtered;
+        const output = [];
+        let cursor = 0;
+        for (const { node, index } of direct) {
+            while (output.length < index && cursor < filtered.length) output.push(filtered[cursor++]);
+            output.push(node);
+        }
+        return output.concat(filtered.slice(cursor));
+    }
+    return { regular, restore };
 }

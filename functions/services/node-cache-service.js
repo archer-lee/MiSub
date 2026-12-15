@@ -45,8 +45,11 @@ export function isLikelyPartialAggregateNodeList(nodes) {
 }
 
 // Version the negotiated Clash responses separately from generic URI responses.
-export const CLASH_SOURCE_CACHE_VARIANT = 'clash-v2';
-export const ORIGINAL_CONFIG_CACHE_VARIANT = 'clash-original-v1';
+// Per-source snapshots are only consulted on fetch failure. Keep them available
+// across upgrades while invalidating previously rendered aggregate lists.
+export const CLASH_SNAPSHOT_VARIANT = 'clash-v2';
+export const CLASH_SOURCE_CACHE_VARIANT = 'clash-v3';
+export const ORIGINAL_CONFIG_CACHE_VARIANT = 'clash-original-v2';
 
 /**
  * 生成缓存键
@@ -62,7 +65,7 @@ function isSubscriptionNodeCacheKey(key) {
     return (
         typeof key === 'string' &&
         (key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}subscription_`) ||
-            key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}${CLASH_SOURCE_CACHE_VARIANT}_subscription_`))
+            key.startsWith(`${CACHE_CONFIG.KEY_PREFIX}${CLASH_SNAPSHOT_VARIANT}_subscription_`))
     );
 }
 

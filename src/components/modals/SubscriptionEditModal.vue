@@ -2,6 +2,8 @@
     import { computed, ref, watch } from 'vue';
     import { useToastStore } from '../../stores/toast.js';
     import { useI18n } from '../../i18n/index.js';
+    import { parseUploadedSource } from '../../utils/uploaded-sources.js';
+    import { isUploadedSubscription } from '../../../shared/subscription-source.js';
     import Modal from '../forms/Modal.vue';
     import EditForm from './SubscriptionEditModal/EditForm.vue';
     import RuleSection from './SubscriptionEditModal/RuleSection.vue';
@@ -15,6 +17,41 @@
     const emit = defineEmits(['update:show', 'confirm']);
     const { showToast } = useToastStore();
     const { t } = useI18n();
+
+    const fileMode = ref(false);
+    const uploaded = ref(null);
+    const fileError = ref('');
+    const reading = ref(false);
+    const localSource = computed(
+        () => fileMode.value || isUploadedSubscription(props.editingSubscription)
+    );
+    let selection = 0;
+    watch([() => props.show, () => props.editingSubscription], () => {
+        selection++;
+        fileMode.value = false;
+        reading.value = false;
+        uploaded.value = null;
+        fileError.value = '';
+    });
+    async function selectFile(event) {
+        const file = event.target.files?.[0];
+        const current = ++selection;
+        uploaded.value = null;
+        fileError.value = '';
+        reading.value = Boolean(file);
+        if (!file) return;
+        try {
+            const source = await parseUploadedSource(file);
+            if (current !== selection) return;
+            if (!source) throw new Error(t('fileImport.invalidSource'));
+            uploaded.value = source;
+        } catch (error) {
+            if (current === selection)
+                fileError.value = error.message || t('fileImport.invalidSource');
+        } finally {
+            if (current === selection) reading.value = false;
+        }
+    }
 
     // === 可视化规则编辑器 ===
     const isAdvancedMode = ref(false);
@@ -296,6 +333,16 @@
             showToast(t('subscriptions.ruleErrorFixFirst'), 'error');
             return;
         }
+        if (fileMode.value) {
+            if (!uploaded.value || reading.value) return;
+            const draft = props.editingSubscription;
+            Object.assign(draft, uploaded.value, {
+                name: draft.name.trim() || uploaded.value.name,
+                customUserAgent: '',
+                fetchProxy: '',
+                enableNodeCache: false,
+            });
+        }
         emit('confirm');
     };
 
@@ -316,8 +363,13 @@
         v-if="editingSubscription"
         :show="show"
         size="2xl"
-        :confirm-disabled="isAdvancedMode && excludeRuleState.errors.length > 0"
-        :confirm-button-title="t('subscriptions.fixRulesFirst')"
+        :close-on-confirm="false"
+        :confirm-disabled="
+            (fileMode && !uploaded) || (isAdvancedMode && excludeRuleState.errors.length > 0)
+        "
+        :confirm-button-title="
+            fileMode && !uploaded ? t('subscriptions.clashFile') : t('subscriptions.fixRulesFirst')
+        "
         @update:show="emit('update:show', $event)"
         @confirm="handleConfirm"
     >
@@ -352,7 +404,36 @@
         </template>
         <template #body>
             <div class="space-y-4">
-                <EditForm :editing-subscription="editingSubscription" />
+                <div v-if="isNew" class="flex gap-4 text-sm text-gray-700 dark:text-gray-200">
+                    <label class="flex items-center gap-2">
+                        <input v-model="fileMode" type="radio" name="source-mode" :value="false" />
+                        {{ t('subscriptions.urlLabel') }}
+                    </label>
+                    <label class="flex items-center gap-2">
+                        <input v-model="fileMode" type="radio" name="source-mode" :value="true" />
+                        {{ t('importNodes.tabFile') }}
+                    </label>
+                </div>
+                <div v-if="isNew" v-show="fileMode" class="space-y-2">
+                    <label for="source-file" class="block text-sm text-gray-700 dark:text-gray-200">
+                        {{ t('subscriptions.clashFile') }}
+                    </label>
+                    <input
+                        id="source-file"
+                        type="file"
+                        accept=".yaml,.yml,.json,.txt"
+                        class="block w-full text-sm text-gray-600 dark:text-gray-300"
+                        @change="selectFile"
+                    />
+                    <p v-if="reading" role="status">{{ t('importNodes.readingFile') }}</p>
+                    <p v-if="fileError" role="alert" class="text-sm text-red-500">
+                        {{ fileError }}
+                    </p>
+                    <p v-if="uploaded" role="status" class="text-sm text-green-600">
+                        {{ t('subscriptions.fileReady', { count: uploaded.nodeCount }) }}
+                    </p>
+                </div>
+                <EditForm :editing-subscription="editingSubscription" :local-source="localSource" />
 
                 <RuleSection
                     :editing-subscription="editingSubscription"
@@ -376,7 +457,10 @@
                     @update:custom-keyword="customKeyword = $event"
                 />
 
-                <AdvancedOptions :editing-subscription="editingSubscription" />
+                <AdvancedOptions
+                    :editing-subscription="editingSubscription"
+                    :local-source="localSource"
+                />
             </div>
         </template>
     </Modal>

@@ -1,4 +1,5 @@
 import { isSubscriptionSource, isUploadedSubscription } from '../../../shared/subscription-source.js';
+import { separateDirectNodes } from '../../utils/clash-proxy.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import { createJsonResponse } from '../utils.js';
 import { parseNodeInfo } from '../utils/geo-utils.js';
@@ -196,7 +197,9 @@ export async function handleProfileMode(
                 skipCertVerify,
                 Boolean(sub?.plusAsSpace),
                 sub?.enableNodeCache === true,
-                ...(isUploadedSubscription(sub) ? [sub.uploadContent] : [])
+                ...(isUploadedSubscription(sub) || sub.excludeDirect
+                    ? [isUploadedSubscription(sub) ? sub.uploadContent : undefined, sub.excludeDirect === true]
+                    : [])
             )
         )
     );
@@ -226,7 +229,8 @@ export async function handleProfileMode(
         : presetNodeTransform;
 
     if (applyTransform) {
-        const nodeUrls = allNodes.map((node) => node.url);
+        const { regular, restore } = separateDirectNodes(allNodes);
+        const nodeUrls = regular.map((node) => node.url);
         const nodeMetadataByUrl = new Map(
             allNodes.map((node) => [node.url, { group: node.group || '' }])
         );
@@ -268,7 +272,7 @@ export async function handleProfileMode(
             });
         }
 
-        processedNodes = transformedUrls.map((transformedUrl) => {
+        const transformedNodes = transformedUrls.map((transformedUrl) => {
             const nodeInfo = parseNodeInfo(transformedUrl);
             const originalNode = allNodes.find((n) => {
                 try {
@@ -285,6 +289,7 @@ export async function handleProfileMode(
                     originalNode?.subscriptionName || nodeInfo.subscriptionName || '未知',
             };
         });
+        processedNodes = restore(transformedNodes);
     }
 
     // 生成统计信息（使用处理后的节点）

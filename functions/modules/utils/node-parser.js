@@ -224,9 +224,26 @@ function extractNodes(text, options = {}) {
                     const config = { ...yamlObj };
                     delete config.proxies;
                     delete config.Proxy;
-                    options.onClashConfig(config, proxies.map((proxy) => proxy?.name).filter(Boolean));
+                    options.onClashConfig(
+                        config,
+                        proxies.map((proxy) => proxy?.name).filter(Boolean),
+                        proxies.filter((proxy) => proxy?.type?.toLowerCase?.() === 'direct').map((proxy) => proxy.name)
+                    );
                 }
                 for (const sourceProxy of proxies) {
+                    // A named direct outbound has no endpoint or share URI. Keep a
+                    // private line identifier for indexing, never export it as a link.
+                    if (sourceProxy?.type?.toLowerCase?.() === 'direct') {
+                        const clashProxy = readClashProxy(sourceProxy);
+                        if (clashProxy && options.includeDirect) {
+                            nodes.push({
+                                url: `direct://#${encodeURIComponent(clashProxy.name)}`,
+                                clashProxy,
+                                clashOnly: true,
+                            });
+                        }
+                        continue;
+                    }
                     if (!options.preserveClash) {
                         const url = convertClashProxyToUrl(sourceProxy);
                         if (url) nodes.push(url);
@@ -339,7 +356,7 @@ function isValidUUID(uuid) {
  * 解析节点列表 (用于预览和计数)
  */
 export function parseNodeList(content, options = {}) {
-    const validNodes = extractNodes(content, options);
+    const validNodes = extractNodes(content, { includeDirect: true, ...options });
 
     return validNodes
         .map((entry) => {

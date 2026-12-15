@@ -45,7 +45,7 @@ export async function handleParseSubscription(request, env) {
                           isClash = true;
                       },
                   }
-                : {}
+                : { includeDirect: false }
         );
         if (asSubscription) {
             return createJsonResponse({

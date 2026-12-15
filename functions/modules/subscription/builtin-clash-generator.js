@@ -38,7 +38,7 @@ function cleanControlChars(str) {
  * @param {Object[]} proxies - 代理对象数组
  */
 function deduplicateNames(proxies) {
-    const usedNames = new Map();
+    const usedNames = new Map([['DIRECT', 1]]);
     proxies.forEach((proxy) => {
         proxy.name = getUniqueName(proxy.name, usedNames);
     });

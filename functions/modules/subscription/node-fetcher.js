@@ -1,3 +1,4 @@
+import { separateDirectNodes } from '../../utils/clash-proxy.js';
 import { parseNodeList } from '../utils/node-parser.js';
 import { fetchWithRetry } from '../../services/fetch-utils.js';
 import { buildFetchProxyUrl } from '../../utils/fetch-proxy-utils.js';
@@ -17,6 +18,9 @@ import {
  * @param {string} excludeRules - 过滤规则文本
  * @param {boolean} skipCertVerify - 是否跳过 TLS 证书校验
  * @param {boolean} plusAsSpace - 是否将名称中的 + 视为空格
+ * @param {boolean} enableNodeCache - 是否刷新保护性缓存
+ * @param {string} [uploadContent] - 本地订阅文件内容
+ * @param {boolean} excludeDirect - 排除 Clash 直连节点
  * @returns {Promise<Object>} 节点获取结果
  */
 export async function fetchSubscriptionNodes(
@@ -30,17 +34,28 @@ export async function fetchSubscriptionNodes(
     skipCertVerify = false,
     plusAsSpace = false,
     enableNodeCache = false,
-    uploadContent
+    uploadContent,
+    excludeDirect = false
 ) {
     // 自动检测调试 Token
     const shouldDebug = debug || (url && url.includes('b0b422857bb46aba65da8234c84f38c6'));
 
     try {
+        const filterNodes = (nodes) => {
+            const { regular, restore } = separateDirectNodes(nodes);
+            const filtered = excludeRules
+                ? applyExcludeRulesToNodes(regular, excludeRules)
+                : regular;
+            return excludeDirect ? filtered : restore(filtered);
+        };
         if (typeof uploadContent === 'string') {
             const nodes = parseNodeList(uploadContent, { preserveClash: true, plusAsSpace });
             return {
-                subscriptionName, url, success: true, error: null,
-                nodes: excludeRules ? applyExcludeRulesToNodes(nodes, excludeRules) : nodes,
+                subscriptionName,
+                url,
+                success: true,
+                error: null,
+                nodes: filterNodes(nodes),
             };
         }
         const effectiveUserAgent =
@@ -94,9 +109,7 @@ export async function fetchSubscriptionNodes(
             }
         }
 
-        if (excludeRules && excludeRules.trim()) {
-            parsedNodes = applyExcludeRulesToNodes(parsedNodes, excludeRules);
-        }
+        parsedNodes = filterNodes(parsedNodes);
 
         return {
             subscriptionName,

@@ -118,10 +118,10 @@
                         >{{ t('subscriptions.includeExclude') }}</span
                     >
                     <span
-                        v-if="selectedRules.length > 0"
+                        v-if="selectedRules.length > 0 || editingSubscription.excludeDirect"
                         class="px-1.5 py-0.5 text-xs font-medium rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-200"
                     >
-                        {{ selectedRules.length }}
+                        {{ selectedRules.length + (editingSubscription.excludeDirect ? 1 : 0) }}
                     </span>
                 </div>
             </button>
@@ -150,6 +150,16 @@
                 id="sub-edit-rule-content"
                 class="px-4 py-3 border-t border-gray-200 dark:border-gray-700"
             >
+                <label
+                    class="mb-3 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200"
+                >
+                    <input
+                        id="exclude-direct"
+                        type="checkbox"
+                        v-model="editingSubscription.excludeDirect"
+                    />
+                    {{ t('subscriptions.excludeDirect') }}
+                </label>
                 <!-- 可视化模式 -->
                 <div v-if="!isAdvancedMode" class="space-y-3">
                     <!-- 模式选择 -->

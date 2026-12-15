@@ -1,4 +1,7 @@
-import { isSubscriptionSource, isUploadedSubscription } from '../../../shared/subscription-source.js';
+import {
+    isSubscriptionSource,
+    isUploadedSubscription,
+} from '../../../shared/subscription-source.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import { createJsonResponse } from '../utils.js';
 import { parseNodeInfo } from '../utils/geo-utils.js';
@@ -80,7 +83,12 @@ export async function handleSingleSubscriptionMode(
         skipCertVerify,
         Boolean(subscription?.plusAsSpace),
         subscription?.enableNodeCache === true,
-        ...(isUploadedSubscription(subscription) ? [subscription.uploadContent] : [])
+        ...(isUploadedSubscription(subscription) || subscription.excludeDirect
+            ? [
+                  isUploadedSubscription(subscription) ? subscription.uploadContent : undefined,
+                  subscription.excludeDirect === true,
+              ]
+            : [])
     );
 
     return {

@@ -19,8 +19,8 @@ import {
 import { runOperatorChain } from '../utils/operator-runner.js';
 import { createTimeoutFetch } from '../modules/utils.js';
 import { assertPublicNetworkUrl } from '../modules/security-utils.js';
-import { CLASH_SOURCE_CACHE_VARIANT, isSuspiciousNodeCountDrop } from './node-cache-service.js';
-import { splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
+import { CLASH_SNAPSHOT_VARIANT, isSuspiciousNodeCountDrop } from './node-cache-service.js';
+import { separateDirectNodes, splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
 
 /**
  * 订阅获取配置常量
@@ -359,7 +359,7 @@ export function parseSubscriptionUserInfoHeader(header) {
  */
 export function buildSubscriptionNodeCacheKey(sub = {}, preferClash = false) {
     const prefix = preferClash
-        ? `node_cache_${CLASH_SOURCE_CACHE_VARIANT}_subscription_`
+        ? `node_cache_${CLASH_SNAPSHOT_VARIANT}_subscription_`
         : 'node_cache_subscription_';
     const id = typeof sub.id === 'string' ? sub.id.trim() : '';
     if (id) return `${prefix}${encodeURIComponent(id)}`;
@@ -682,7 +682,8 @@ export async function generateCombinedNodeList(
     const applySubscriptionTransforms = async (nodes, subSource) => {
         if (!nodes || nodes.length === 0) return [];
 
-        let currentNodes = [...nodes];
+        const { regular, restore } = separateDirectNodes(nodes);
+        let currentNodes = regular;
 
         // 1. [配置水合] 执行 Workflow 算子 (操作符)
         let subOperators = ensureArray(subSource?.operators);
@@ -706,7 +707,7 @@ export async function generateCombinedNodeList(
         // 2. 应用传统的文本过滤规则 (exclude/include)
         currentNodes = applyFilterRules(currentNodes, subSource);
 
-        return currentNodes;
+        return restore(currentNodes);
     };
 
     // 重构后的手动节点处理逻辑
@@ -781,11 +782,13 @@ export async function generateCombinedNodeList(
         let clashConfig;
         const parserOptions = {
             sourceMode,
+            includeDirect: profilePrefixSettings?.preserveClash === true,
+            plusAsSpace: Boolean(sub.plusAsSpace),
             preserveClash: profilePrefixSettings?.preserveClash === true,
             ...(preferClash && {
                 onClashWarning,
-                onClashConfig(config, names) {
-                    if (profilePrefixSettings.sourceMode || cacheEnabled) clashConfig = { config, names };
+                onClashConfig(config, names, directNames) {
+                    if (profilePrefixSettings.sourceMode || cacheEnabled) clashConfig = { config, names, directNames };
                 },
             }),
         };
@@ -943,13 +946,21 @@ export async function generateCombinedNodeList(
             recordEmptyRuntimeInfo();
             return withPrefix(await readCachedNodes());
         } finally {
-            if (profilePrefixSettings?.sourceMode && clashConfig) sourceConfigs.set(sub.id, clashConfig);
+            if (profilePrefixSettings?.sourceMode && clashConfig) {
+                sourceConfigs.set(sub.id, {
+                    ...clashConfig,
+                    excludedDirect: sub.excludeDirect === true ? clashConfig.directNames : [],
+                });
+            }
         }
     };
 
     // 使用并发控制器限制同时请求数量，避免网络拥塞
     const subPromises = subscriptionSources.map((sub) => limiter(async () => {
-        const nodes = await fetchSingleSubscription(sub);
+        const fetched = await fetchSingleSubscription(sub);
+        // Apply this after protective-cache reads so an old snapshot cannot
+        // reintroduce excluded nodes or permanently lose them when toggled back.
+        const nodes = sub.excludeDirect === true ? fetched.filter((node) => node.clashProxy?.type !== 'direct') : fetched;
         return nodes.map((node) => node.clashProxy && profilePrefixSettings?.sourceMode
             ? { ...node, sourceId: sub.id } : node);
     }));
@@ -967,6 +978,8 @@ export async function generateCombinedNodeList(
         return true;
     });
 
+    const direct = separateDirectNodes(currentLines);
+    currentLines = direct.regular;
     if (!sourceMode && !shouldKeepEmoji) {
         currentLines = currentLines.map((node) => mapNodeUrl(node, removeFlagEmoji));
     }
@@ -1018,9 +1031,9 @@ export async function generateCombinedNodeList(
     if (!sourceMode) currentLines = currentLines.map((node) => mapNodeUrl(node, sanitizeNodeForYaml));
 
     // 3.2 最终智能化补齐 (Flag Emoji)
-    const finalLines = !sourceMode && shouldKeepEmoji
+    const finalLines = direct.restore(!sourceMode && shouldKeepEmoji
         ? currentLines.map((node) => mapNodeUrl(node, addFlagEmoji))
-        : currentLines;
+        : currentLines);
 
     // --- 阶段 4: 结果拼装与返回 ---
     if (context && profilePrefixSettings?.preserveClash) {
