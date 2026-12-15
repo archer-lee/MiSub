@@ -19,7 +19,10 @@ import {
  */
 export async function handleParseSubscription(request, env) {
     try {
-        const { content } = await readJsonWithLimit(request, JSON_BODY_LIMITS.large);
+        const { content, asSubscription } = await readJsonWithLimit(
+            request,
+            JSON_BODY_LIMITS.large
+        );
 
         if (!content || typeof content !== 'string') {
             return createJsonResponse(
@@ -32,7 +35,24 @@ export async function handleParseSubscription(request, env) {
         }
 
         // 使用后端的节点解析器
-        const parsedNodes = parseNodeList(content);
+        let isClash = false;
+        const parsedNodes = parseNodeList(
+            content,
+            asSubscription
+                ? {
+                      preserveClash: true,
+                      onClashConfig() {
+                          isClash = true;
+                      },
+                  }
+                : {}
+        );
+        if (asSubscription) {
+            return createJsonResponse({
+                success: true,
+                data: { isClash, totalCount: parsedNodes.length },
+            });
+        }
 
         // 过滤掉无效节点
         const validNodes = parsedNodes.filter((node) => node && node.url);

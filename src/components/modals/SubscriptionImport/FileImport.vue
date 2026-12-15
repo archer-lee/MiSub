@@ -31,6 +31,7 @@
     const emit = defineEmits(['files']);
 
     const isDragging = ref(false);
+    const saveSource = ref(true);
     const fileInput = ref(null);
 
     const acceptAttr = IMPORT_FILE_ACCEPT;
@@ -44,7 +45,7 @@
 
     function onInputChange(event) {
         const files = event.target.files;
-        if (files && files.length) emit('files', files);
+        if (files && files.length) emit('files', Array.from(files), saveSource.value);
         // 允许重复选择同一文件
         event.target.value = '';
     }
@@ -53,7 +54,7 @@
         isDragging.value = false;
         if (props.isProcessing) return;
         const files = event.dataTransfer?.files;
-        if (files && files.length) emit('files', files);
+        if (files && files.length) emit('files', Array.from(files), saveSource.value);
     }
 
     function onDragOver() {
@@ -69,6 +70,10 @@
 
 <template>
     <div class="space-y-4">
+        <label class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-200">
+            <input v-model="saveSource" type="checkbox" :disabled="isProcessing" />
+            {{ t('fileImport.saveSource') }}
+        </label>
         <div
             class="relative border-2 border-dashed misub-radius-lg p-6 text-center transition-all duration-200 cursor-pointer"
             :class="[

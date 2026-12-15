@@ -1,3 +1,4 @@
+import { isSubscriptionSource } from '../../../shared/subscription-source.js';
 import { exportShareUriList } from '../../utils/clash-proxy.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import {
@@ -278,7 +279,7 @@ export function resolveTemplateUrl(mode, value, fallbackUrl = '') {
     const normalizedFallback = typeof fallbackUrl === 'string' ? fallbackUrl.trim() : '';
 
     if (normalizedMode === 'builtin') return '';
-    if (normalizedMode === 'global') return normalizedFallback;
+    if (['global', 'original', 'merge'].includes(normalizedMode)) return normalizedFallback;
     if (normalizedMode === 'custom_template') {
         return normalizedValue.startsWith('custom:') ? normalizedValue : '';
     }
@@ -684,7 +685,7 @@ export async function handleMisubRequest(context) {
                             baseSub &&
                             baseSub.enabled &&
                             typeof baseSub.url === 'string' &&
-                            baseSub.url.startsWith('http')
+                            isSubscriptionSource(baseSub)
                         ) {
                             // 如果是对象，则合并覆盖配置（Profile 级别的设置优先级更高）
                             const sub = isObject ? { ...baseSub, ...item } : baseSub;
@@ -702,7 +703,7 @@ export async function handleMisubRequest(context) {
                             node &&
                             node.enabled &&
                             typeof node.url === 'string' &&
-                            !node.url.startsWith('http')
+                            !isSubscriptionSource(node)
                         ) {
                             targetMisubs.push(node);
                         }
@@ -812,7 +813,14 @@ export async function handleMisubRequest(context) {
         profileEngineMode: profileSub.engineMode,
         globalEngineMode: globalSub.engineMode,
     });
-    const isExternalMode = effectiveEngine === 'external';
+    const sourceMode = !isProfileExpired && targetFormat === 'clash' &&
+        ['original', 'merge'].includes(currentProfile?.transformConfigMode);
+    const sourceIds = [...new Set(targetMisubs.filter(isSubscriptionSource).map((sub) => sub.id))];
+    const primaryId = currentProfile?.primarySubscriptionId || sourceIds[0];
+    if (sourceMode && !sourceIds.includes(primaryId)) {
+        return new Response('请选择已启用的主订阅。', { status: 422 });
+    }
+    const isExternalMode = !sourceMode && effectiveEngine === 'external';
     const useBuiltin = !isExternalMode;
     const { shouldSkipCertificateVerify, shouldEnableUdp } = resolveBuiltinEngineFlags(
         config,
@@ -850,12 +858,12 @@ export async function handleMisubRequest(context) {
     }
 
     // === 缓存机制：快速响应客户端请求 ===
-    const retainClashOptions = !['false', '0'].includes(url.searchParams.get('preserve-clash'));
+    const retainClashOptions = sourceMode || !['false', '0'].includes(url.searchParams.get('preserve-clash'));
     const renderClashLocally = targetFormat === 'clash' && (
         useBuiltin || shouldRenderClashYamlProfileTemplateLocally({ isExternalMode, targetFormat, templateSource })
     );
     const preferClashSource = renderClashLocally && retainClashOptions &&
-        targetMisubs.some((sub) => /^https?:\/\//i.test(sub?.url || ''));
+        sourceIds.length > 0;
     const cacheType = profileIdentifier ? 'profile' : 'token';
     const cacheIdentifier = profileIdentifier || token;
     const legacyCacheKey = generateCacheKey(cacheType, cacheIdentifier);
@@ -957,6 +965,7 @@ export async function handleMisubRequest(context) {
             ...effectivePrefixSettings,
             preserveClash: true,
             preferClashSource,
+            sourceMode,
             nodeTransform: { ...effectiveNodeTransform },
             name: subName,
             operators: Array.isArray(activeProfile?.operators) ? [...activeProfile.operators] : [],
@@ -1018,9 +1027,10 @@ export async function handleMisubRequest(context) {
         // 仅在至少一个订阅源真正从远程拉取成功时才刷新缓存时间
         // 如果没有 HTTP 订阅源（纯手动节点/过期订阅组），则始终写入缓存
         const stats = context.generationStats;
-        if (!stats?.sourceCount || stats.upstreamSuccessCount > 0) {
+        const validPrimary = !sourceMode || Object.hasOwn(context.clashConfigs || {}, primaryId);
+        if (validPrimary && (!stats?.sourceCount || stats.upstreamSuccessCount > 0)) {
             const cacheSaved = await setCache(
-                storageAdapter, cacheKey, freshNodes, sourceNames, context.clashNodeConfigs, context.clashSourceWarnings
+                storageAdapter, cacheKey, freshNodes, sourceNames, context.clashNodeConfigs, context.clashSourceWarnings, context.clashConfigs
             );
             const freshNodeCount = freshNodes.split('\n').filter((line) => line.trim()).length;
             const existingCache = cacheSaved ? null : await storageAdapter.get(cacheKey);
@@ -1042,6 +1052,7 @@ export async function handleMisubRequest(context) {
                     console.warn(
                         '[MiSub Cache] Serving preserved aggregate cache after rejecting a suspicious refresh'
                     );
+                    context.clashConfigs = existingCache.clashConfigs;
                     context.clashNodeConfigs = existingCache.clashNodeConfigs;
                     context.clashSourceWarnings = existingCache.clashSourceWarnings;
                     return existingCache.nodes;
@@ -1053,7 +1064,7 @@ export async function handleMisubRequest(context) {
 
     const expectedRemoteNodeCount =
         targetMisubs.reduce((total, sub) => {
-            if (!sub?.enabled || typeof sub?.url !== 'string' || !sub.url.startsWith('http'))
+            if (!sub?.enabled || !isSubscriptionSource(sub))
                 return total;
             const knownCount = Math.max(
                 Number(sub.lastGoodNodeCount) || 0,
@@ -1062,10 +1073,10 @@ export async function handleMisubRequest(context) {
             return total + (Number.isFinite(knownCount) && knownCount > 0 ? knownCount : 0);
         }, 0) +
         targetMisubs.filter(
-            (sub) => sub?.enabled && typeof sub?.url === 'string' && !sub.url.startsWith('http')
+            (sub) => sub?.enabled && !isSubscriptionSource(sub)
         ).length;
 
-    const { combinedNodeList, cacheHeaders, clashNodeConfigs, clashSourceWarnings } = await resolveNodeListWithCache({
+    const { combinedNodeList, cacheHeaders, clashNodeConfigs, clashSourceWarnings, clashConfigs } = await resolveNodeListWithCache({
         storageAdapter,
         cacheKey,
         forceRefresh,
@@ -1073,7 +1084,8 @@ export async function handleMisubRequest(context) {
         context,
         targetMisubsCount: targetMisubs.length,
         expectedNodeCount: expectedRemoteNodeCount,
-        legacyCacheKey: preferClashSource ? legacyCacheKey : undefined,
+        requireClashSource: sourceMode ? primaryId : undefined,
+        legacyCacheKey: preferClashSource && !sourceMode ? legacyCacheKey : undefined,
     });
 
     const shareUriList = exportShareUriList(combinedNodeList, clashNodeConfigs);
@@ -1089,7 +1101,20 @@ export async function handleMisubRequest(context) {
         if (value === 'false' || value === '0') return false;
         return undefined;
     };
+    let sourceClash;
+    if (sourceMode) {
+        if (!Object.hasOwn(clashConfigs || {}, primaryId)) {
+            return new Response('主订阅未返回可用的 Clash/Mihomo YAML 配置，请检查来源或更换主订阅。', { status: 422 });
+        }
+        sourceClash = {
+            merge: currentProfile.transformConfigMode === 'merge',
+            sources: [primaryId, ...sourceIds.filter((id) => id !== primaryId)]
+                .filter((id) => Object.hasOwn(clashConfigs, id))
+                .map((id) => ({ id, ...clashConfigs[id] })),
+        };
+    }
     const clashOverrides = {
+        sourceClash,
         clashSourceWarnings,
         skipCertVerifyOrigin: readBoolean(urlScv) !== undefined ? 'request' : 'settings',
         clashNodeConfigs: retainClashOptions ? clashNodeConfigs : undefined,
@@ -1462,6 +1487,7 @@ export async function handleMisubRequest(context) {
 
             return new Response(finalContent || '', { headers: responseHeaders });
         } catch (e) {
+            if (sourceMode) return new Response('原订阅配置无法生成，请检查策略组成员及规则。', { status: 422 });
             console.error(`[Builtin${targetFormat}] Generation failed:`, e);
         }
     }

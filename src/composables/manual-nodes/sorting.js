@@ -1,5 +1,6 @@
+import { isSubscriptionSource } from '../../../shared/subscription-source.js';
 export function buildAutoSortedSubscriptions(allSubscriptions, manualNodes) {
-    const subs = allSubscriptions.filter((s) => s.url && /^https?:\/\//.test(s.url));
+    const subs = allSubscriptions.filter(isSubscriptionSource);
     const nodes = [...manualNodes];
 
     const regionKeywords = {

@@ -114,7 +114,7 @@ export async function getCache(storageAdapter, cacheKey) {
  * @param {Object} [clashNodeConfigs] - Clash 源节点配置，按有效节点行号索引
  * @returns {Promise<boolean>}
  */
-export async function setCache(storageAdapter, cacheKey, nodes, sources = [], clashNodeConfigs, clashSourceWarnings) {
+export async function setCache(storageAdapter, cacheKey, nodes, sources = [], clashNodeConfigs, clashSourceWarnings, clashConfigs) {
     try {
         const nodeCount = nodes.split('\n').filter((line) => line.trim()).length;
         if (isLikelyPartialAggregateNodeList(nodes)) {
@@ -147,6 +147,7 @@ export async function setCache(storageAdapter, cacheKey, nodes, sources = [], cl
             sources,
             ...(clashNodeConfigs && { clashNodeConfigs }),
             ...(clashSourceWarnings && { clashSourceWarnings }),
+            ...(clashConfigs && { clashConfigs }),
         };
 
         // 计算 TTL（秒），使用 MAX_AGE 作为过期时间

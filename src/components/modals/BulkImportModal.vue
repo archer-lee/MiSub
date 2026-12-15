@@ -9,6 +9,7 @@
     import { useI18n } from '@/i18n/index.js';
     import { api } from '../../lib/http.js';
     import { generateNodeId } from '../../utils/id.js';
+    import { saveUploadedSources } from '../../utils/uploaded-sources.js';
     import { readFilesAsText } from '../../utils/importFile.js';
     import { buildAutoGroupName } from '../../utils/auto-group-name.js';
 
@@ -63,13 +64,21 @@
     /**
      * 文件导入：读取文件 → 后端解析 → 交回父级批量写入。
      */
-    const handleFiles = async (fileList) => {
+    const handleFiles = async (fileList, saveSource) => {
         isProcessing.value = true;
         errorMessage.value = '';
         successMessage.value = '';
         parseStatus.value = t('importNodes.readingFile');
 
         try {
+            if (saveSource) {
+                const count = await saveUploadedSources(fileList, selectedGroup.value);
+                if (count) {
+                    toastStore.showToast(t('bulkImport.importedSubscriptions', { count }), 'success');
+                    emit('update:show', false);
+                    return;
+                }
+            }
             const { text, fileCount } = await readFilesAsText(fileList);
             if (!text.trim()) {
                 throw new Error(t('importNodes.emptyFile'));

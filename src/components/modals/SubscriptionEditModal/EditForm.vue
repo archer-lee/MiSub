@@ -1,4 +1,6 @@
 <script setup>
+    import { isUploadedSubscription } from '../../../../shared/subscription-source.js';
+
     const props = defineProps({
         editingSubscription: {
             type: Object,
@@ -78,7 +80,7 @@
     </div>
 
     <!-- 订阅链接 -->
-    <div>
+    <div v-if="!isUploadedSubscription(editingSubscription)">
         <Input
             id="sub-edit-url"
             v-model="editingSubscription.url"
@@ -89,7 +91,7 @@
     </div>
 
     <!-- 专属拉取代理 -->
-    <div class="pt-2 border-t border-gray-100 dark:border-gray-700">
+    <div v-if="!isUploadedSubscription(editingSubscription)" class="pt-2 border-t border-gray-100 dark:border-gray-700">
         <div class="flex items-center justify-between mb-2">
             <div>
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-200">{{

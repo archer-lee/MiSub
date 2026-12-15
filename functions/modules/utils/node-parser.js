@@ -220,6 +220,12 @@ function extractNodes(text, options = {}) {
             const proxies = yamlObj?.proxies || yamlObj?.Proxy;
 
             if (Array.isArray(proxies)) {
+                if (options.onClashConfig) {
+                    const config = { ...yamlObj };
+                    delete config.proxies;
+                    delete config.Proxy;
+                    options.onClashConfig(config, proxies.map((proxy) => proxy?.name).filter(Boolean));
+                }
                 for (const sourceProxy of proxies) {
                     if (!options.preserveClash) {
                         const url = convertClashProxyToUrl(sourceProxy);

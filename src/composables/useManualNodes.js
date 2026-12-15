@@ -1,3 +1,4 @@
+import { isSubscriptionSource } from '../../shared/subscription-source.js';
 // FILE: src/composables/useManualNodes.js
 import { ref, computed, watch } from 'vue';
 import { storeToRefs } from 'pinia';
@@ -287,7 +288,7 @@ export function useManualNodes(markDirty) {
 
         // 1. Get all Subscriptions (to preserve them)
         const currentSubscriptions = (allSubscriptions.value || []).filter(
-            (item) => item.url && /^https?:\/\//.test(item.url)
+            isSubscriptionSource
         );
 
         // 2. Combine Existing Subscriptions + New Ordered Manual Nodes

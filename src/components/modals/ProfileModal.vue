@@ -1,4 +1,6 @@
 <script setup>
+    import { isSubscriptionSource } from '../../../shared/subscription-source.js';
+
     import { ref, watch, computed } from 'vue';
     import Modal from '../forms/Modal.vue';
     import ProfileForm from './ProfileModal/ProfileForm.vue';
@@ -110,8 +112,23 @@
 
     const selectableSubscriptions = computed(() => {
         return (props.allSubscriptions || []).filter(
-            (sub) => sub.enabled && sub.url && /^https?:\/\//.test(sub.url)
+            (sub) => sub.enabled && isSubscriptionSource(sub)
         );
+    });
+
+    const sourceMode = computed(() =>
+        ['original', 'merge'].includes(localProfile.value?.transformConfigMode)
+    );
+    const selectedSources = computed(() => {
+        const available = new Map(selectableSubscriptions.value.map((sub) => [sub.id, sub]));
+        return (localProfile.value?.subscriptions || [])
+            .map((item) => available.get(item?.id ?? item))
+            .filter(Boolean);
+    });
+    watch([sourceMode, selectedSources], ([active, sources]) => {
+        if (active && !sources.some((sub) => sub.id === localProfile.value.primarySubscriptionId)) {
+            localProfile.value.primarySubscriptionId = sources[0]?.id || '';
+        }
     });
 
     const filteredSubscriptions = computed(() => {
@@ -314,6 +331,7 @@
     <Modal
         :show="show"
         @update:show="emit('update:show', $event)"
+        :confirm-disabled="sourceMode && !selectedSources.length"
         @confirm="handleConfirm"
         size="6xl"
     >
@@ -350,6 +368,7 @@
             <div v-if="localProfile" class="space-y-6">
                 <ProfileForm
                     :local-profile="localProfile"
+                    :selected-sources="selectedSources"
                     :show-advanced="showAdvanced"
                     :ui-text="uiText"
                     :prefix-toggle-options="prefixToggleOptions"

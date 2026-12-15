@@ -1,3 +1,4 @@
+import { isSubscriptionSource, isUploadedSubscription } from '../../../shared/subscription-source.js';
 import { StorageFactory } from '../../storage-adapter.js';
 import { createJsonResponse } from '../utils.js';
 import { parseNodeInfo } from '../utils/geo-utils.js';
@@ -141,7 +142,7 @@ export async function handleProfileMode(
     );
     profileSubIds.forEach((id) => {
         const sub = misubMap.get(id);
-        if (sub && sub.enabled && /^https?:\/\//i.test(sub.url)) {
+        if (sub?.enabled && isSubscriptionSource(sub)) {
             targetMisubs.push(sub);
         }
     });
@@ -194,7 +195,8 @@ export async function handleProfileMode(
                 sub.fetchProxy,
                 skipCertVerify,
                 Boolean(sub?.plusAsSpace),
-                sub?.enableNodeCache === true
+                sub?.enableNodeCache === true,
+                ...(isUploadedSubscription(sub) ? [sub.uploadContent] : [])
             )
         )
     );

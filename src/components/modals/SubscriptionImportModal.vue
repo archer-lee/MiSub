@@ -13,6 +13,7 @@
     import FileImport from './SubscriptionImport/FileImport.vue';
     import ParseResult from './SubscriptionImport/ParseResult.vue';
     import GroupSelector from '../ui/GroupSelector.vue'; // Added
+    import { saveUploadedSources } from '../../utils/uploaded-sources.js';
     import { readFilesAsText } from '../../utils/importFile.js';
     import { buildAutoGroupName } from '../../utils/auto-group-name.js';
 
@@ -102,7 +103,7 @@
     /**
      * 上传本地文件导入：读取文件文本 → 后端解析 → 入库。
      */
-    const importFiles = async (fileList) => {
+    const importFiles = async (fileList, saveSource) => {
         // 用户未填分组时，用文件名自动生成，免去手填
         if (!groupName.value.trim() && fileList?.length) {
             groupName.value = buildAutoGroupName({ fileName: fileList[0].name });
@@ -114,6 +115,14 @@
 
         try {
             parseStatus.value = t('importNodes.readingFile');
+            if (saveSource) {
+                const count = await saveUploadedSources(fileList, groupName.value);
+                if (count) {
+                    toastStore.showToast(t('bulkImport.importedSubscriptions', { count }), 'success');
+                    emit('update:show', false);
+                    return;
+                }
+            }
             const { text, fileCount } = await readFilesAsText(fileList);
 
             if (!text.trim()) {

@@ -1,3 +1,4 @@
+import { isSubscriptionSource } from '../../shared/subscription-source.js';
 // FILE: src/composables/useSubscriptions.js
 import { ref, computed, watch } from 'vue';
 import { storeToRefs } from 'pinia';
@@ -17,10 +18,10 @@ export function useSubscriptions(markDirty) {
     // Rename the store ref to avoid confusion, as it contains ALL items
     const { subscriptions: allSubscriptions } = storeToRefs(dataStore);
 
-    // Filtered computed property: Only http/https links are "Subscriptions"
+    // Both remote and uploaded subscriptions are selectable sources.
     const subscriptions = computed(() => {
         return (allSubscriptions.value || []).filter(
-            (sub) => sub.url && /^https?:\/\//.test(sub.url)
+            isSubscriptionSource
         );
     });
 
@@ -59,7 +60,7 @@ export function useSubscriptions(markDirty) {
         const ordered = [];
         const groups = new Map();
         (allSubscriptions.value || []).forEach((sub) => {
-            if (!filteredIds.has(sub.id) || !/^https?:\/\//i.test(String(sub.url || ''))) return;
+            if (!filteredIds.has(sub.id) || !isSubscriptionSource(sub)) return;
             const key = getAirportIdentityKey(sub);
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push(sub);
@@ -514,7 +515,7 @@ export function useSubscriptions(markDirty) {
         // We can't rely just on manualNodes computed because it might be filtered or not imported here.
         // Instead, filter from source of truth: allSubscriptions
         const currentManualNodes = (allSubscriptions.value || []).filter(
-            (item) => !item.url || !/^https?:\/\//.test(item.url)
+            (item) => !isSubscriptionSource(item)
         );
 
         // 2. Combine New Ordered Subscriptions + Existing Manual Nodes

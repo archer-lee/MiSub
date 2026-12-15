@@ -18,6 +18,7 @@ import { fetchTransformTemplate } from '../modules/subscription/transform-templa
 import { resolveRuleTemplateSource } from '../modules/rule-template-handler.js';
 import { base64EncodeUtf8 } from '../modules/utils.js';
 import yaml from 'js-yaml';
+import { renderSourceClashConfig } from '../modules/subscription/source-clash-config.js';
 import { urlsToClashOutputProxies } from '../utils/url-to-clash.js';
 import { exportShareUriList, splitSubscriptionNodeLines } from '../utils/clash-proxy.js';
 import { renderClashProxyGroup } from '../modules/subscription/clash-proxy-groups.js';
@@ -187,7 +188,11 @@ export class ProcessorService {
         let contentType = 'text/plain; charset=utf-8';
         const headers = userInfoHeader ? { 'Subscription-Userinfo': userInfoHeader } : {};
 
-        const shouldApplyTemplate = !builtinOptions.hiddifyCompatible;
+        if (targetFormat === 'clash' && builtinOptions.sourceClash) {
+            finalContent = renderSourceClashConfig(combinedNodeList, builtinOptions);
+            headers['X-MiSub-Template-Mode'] = builtinOptions.sourceClash.merge ? 'source-merge' : 'source';
+        }
+        const shouldApplyTemplate = finalContent === undefined && !builtinOptions.hiddifyCompatible;
         const builtinTemplateEntry =
             shouldApplyTemplate && templateSource.kind === 'builtin'
                 ? getBuiltinTemplate(templateSource.value)

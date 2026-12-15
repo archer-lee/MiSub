@@ -1,3 +1,4 @@
+import { isSubscriptionSource, isUploadedSubscription } from '../../shared/subscription-source.js';
 /**
  * 订阅处理服务
  * @author MiSub Team
@@ -64,7 +65,7 @@ function mapNodeUrl(node, transform) {
 function getClashNodeConfigs(nodes, offset = 0) {
     return Object.fromEntries(nodes.flatMap((node, index) =>
         node.clashProxy
-            ? [[offset + index, { proxy: node.clashProxy, clashOnly: Boolean(node.clashOnly) }]]
+            ? [[offset + index, { proxy: node.clashProxy, ...(node.sourceId && { sourceId: node.sourceId }), clashOnly: Boolean(node.clashOnly) }]]
             : []
     ));
 }
@@ -377,6 +378,7 @@ async function readSubscriptionNodeCache(storage, sub, preferClash) {
         const cached = await storage.get(buildSubscriptionNodeCacheKey(sub, preferClash)) ??
             (preferClash ? await storage.get(buildSubscriptionNodeCacheKey(sub)) : null);
         if (!cached || !Array.isArray(cached.nodes)) return null;
+        if (cached.sourceUrl && cached.sourceUrl !== sub.url) return null;
         const nodes = cached.nodes.map((url, index) => {
             const config = cached.clashNodeConfigs?.[index];
             return config?.proxy ? { url, clashProxy: config.proxy, clashOnly: config.clashOnly } : url;
@@ -388,7 +390,7 @@ async function readSubscriptionNodeCache(storage, sub, preferClash) {
     }
 }
 
-async function writeSubscriptionNodeCache(storage, sub, nodes, preferClash) {
+async function writeSubscriptionNodeCache(storage, sub, nodes, preferClash, clashConfig) {
     if (!storage?.put) return false;
     const realNodes = Array.isArray(nodes) ? nodes.filter(isRealProxyNode) : [];
     if (realNodes.length === 0) return false;
@@ -397,6 +399,7 @@ async function writeSubscriptionNodeCache(storage, sub, nodes, preferClash) {
         await storage.put(buildSubscriptionNodeCacheKey(sub, preferClash), {
             nodes: realNodes.map(nodeUrl),
             clashNodeConfigs: getClashNodeConfigs(realNodes),
+            ...(clashConfig && { clashConfig }),
             nodeCount: realNodes.length,
             updatedAt: new Date().toISOString(),
             sourceId: sub?.id || null,
@@ -703,7 +706,7 @@ export async function generateCombinedNodeList(
     // 重构后的手动节点处理逻辑
     const manualSubSourceGroups = misubs.filter((sub) => {
         const url = typeof sub?.url === 'string' ? sub.url.trim() : '';
-        return Boolean(url) && !/^https?:\/\//i.test(url);
+        return Boolean(url) && !isSubscriptionSource(sub);
     });
 
     let manualProcessedLines = [];
@@ -737,11 +740,12 @@ export async function generateCombinedNodeList(
         }
     }
 
-    const httpSubs = misubs.filter(
-        (sub) => sub && sub.url && /^https?:\/\//i.test(sub.url) && !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url)
+    const subscriptionSources = misubs.filter(
+        (sub) => isSubscriptionSource(sub) && !/^https?:\/\/[^/?#]+:\d+\/?#/i.test(sub.url)
     );
     const limiter = createConcurrencyLimiter(FETCH_CONFIG.CONCURRENCY);
     const sourceWarnings = new Map();
+    const sourceConfigs = new Map();
     const onClashWarning = (reason) => sourceWarnings.set(reason, (sourceWarnings.get(reason) || 0) + 1);
     let upstreamSuccessCount = 0; // 追踪真正从远程拉取成功的订阅数（不含 per-sub 缓存回退）
 
@@ -751,7 +755,7 @@ export async function generateCombinedNodeList(
      * @returns {Promise<Array>} - 处理后的节点列表
      */
     const fetchSingleSubscription = async (sub) => {
-        const cacheEnabled = sub?.enableNodeCache === true;
+        const cacheEnabled = sub?.enableNodeCache === true && !isUploadedSubscription(sub);
         const storage = context?.storage;
         const recordEmptyRuntimeInfo = () => {
             if (cacheEnabled) return;
@@ -768,18 +772,32 @@ export async function generateCombinedNodeList(
             ? nodes.map((node) => mapNodeUrl(node, (url) => prependNodeName(url, sub.name)))
             : nodes;
         const preferClash = profilePrefixSettings?.preferClashSource === true;
+        let clashConfig;
         const parserOptions = {
             preserveClash: profilePrefixSettings?.preserveClash === true,
-            ...(preferClash && { onClashWarning }),
+            ...(preferClash && {
+                onClashWarning,
+                onClashConfig(config, names) {
+                    if (profilePrefixSettings.sourceMode || cacheEnabled) clashConfig = { config, names };
+                },
+            }),
         };
         const readCachedNodes = async () => {
             if (!cacheEnabled) return [];
             const cached = await readSubscriptionNodeCache(storage, sub, preferClash);
+            clashConfig = cached?.clashConfig;
             const nodes = cached?.nodes || [];
             return parserOptions.preserveClash ? nodes : nodes.filter((node) => !node.clashOnly).map(nodeUrl);
         };
 
         try {
+            if (isUploadedSubscription(sub)) {
+                const nodes = parseNodeList(sub.uploadContent, parserOptions)
+                    .map(({ url, clashProxy, clashOnly }) => clashProxy ? { url, clashProxy, clashOnly } : url);
+                const transformed = await applySubscriptionTransforms(nodes, sub);
+                if (transformed.length) upstreamSuccessCount++;
+                return withPrefix(transformed);
+            }
             const customUserAgent =
                 typeof sub.customUserAgent === 'string' ? sub.customUserAgent.trim() : '';
             const defaultUserAgent = getProcessedUserAgent(userAgent, sub.url);
@@ -824,6 +842,7 @@ export async function generateCombinedNodeList(
                 if (!response.ok) return { response, nodes: [] };
 
                 const text = new TextDecoder('utf-8').decode(await response.arrayBuffer());
+                clashConfig = undefined;
                 const nodes = parseNodeList(await decodeBase64Content(text), parserOptions);
                 return { response, nodes };
             };
@@ -875,6 +894,7 @@ export async function generateCombinedNodeList(
                 return withPrefix(await readCachedNodes());
             }
             if (cacheEnabled) {
+                const freshConfig = clashConfig;
                 const cachedNodes = await readCachedNodes();
                 if (isSuspiciousNodeCountDrop(cachedNodes.length, realNodes.length)) {
                     console.warn(
@@ -882,13 +902,14 @@ export async function generateCombinedNodeList(
                     );
                     return withPrefix(cachedNodes);
                 }
+                clashConfig = freshConfig;
             }
             if (!cacheEnabled && realNodes.length === 0) {
                 recordEmptyRuntimeInfo();
             }
 
             if (cacheEnabled) {
-                await writeSubscriptionNodeCache(storage, sub, realNodes, preferClash);
+                await writeSubscriptionNodeCache(storage, sub, realNodes, preferClash, clashConfig);
             }
 
             if (realNodes.length > 0) {
@@ -914,11 +935,17 @@ export async function generateCombinedNodeList(
         } catch (e) {
             recordEmptyRuntimeInfo();
             return withPrefix(await readCachedNodes());
+        } finally {
+            if (profilePrefixSettings?.sourceMode && clashConfig) sourceConfigs.set(sub.id, clashConfig);
         }
     };
 
     // 使用并发控制器限制同时请求数量，避免网络拥塞
-    const subPromises = httpSubs.map((sub) => limiter(() => fetchSingleSubscription(sub)));
+    const subPromises = subscriptionSources.map((sub) => limiter(async () => {
+        const nodes = await fetchSingleSubscription(sub);
+        return nodes.map((node) => node.clashProxy && profilePrefixSettings?.sourceMode
+            ? { ...node, sourceId: sub.id } : node);
+    }));
     const processedSubContents = await Promise.all(subPromises);
 
     // --- 阶段 1: 原始数据汇聚 (Raw Data Aggregation) ---
@@ -991,6 +1018,7 @@ export async function generateCombinedNodeList(
     if (context && profilePrefixSettings?.preserveClash) {
         const offset = splitSubscriptionNodeLines(prependedContent).length;
         context.clashSourceWarnings = Object.fromEntries(sourceWarnings);
+        if (profilePrefixSettings.sourceMode) context.clashConfigs = Object.fromEntries(sourceConfigs);
         context.clashNodeConfigs = getClashNodeConfigs(
             finalLines.filter((node) => !nodeUrl(node).startsWith('#')), offset
         );
@@ -1013,13 +1041,13 @@ export async function generateCombinedNodeList(
         const endTime = Date.now();
         const totalNodes = finalLines.length;
         const successCount = processedSubContents.filter((c) => c.length > 0).length;
-        const failCount = httpSubs.length - successCount;
+        const failCount = subscriptionSources.length - successCount;
 
         // [Stats Export] Populate generation stats to context for use by handler (deferred logging)
         if (context) {
             context.generationStats = {
                 totalNodes,
-                sourceCount: httpSubs.length,
+                sourceCount: subscriptionSources.length,
                 successCount,
                 failCount,
                 upstreamSuccessCount,
@@ -1074,7 +1102,7 @@ export async function generateCombinedNodeList(
                     : {}),
                 details: {
                     totalNodes,
-                    sourceCount: httpSubs.length,
+                    sourceCount: subscriptionSources.length,
                     successCount,
                     failCount,
                     duration: endTime - (context.startTime || Date.now()), // 需要在上层记录 startTime

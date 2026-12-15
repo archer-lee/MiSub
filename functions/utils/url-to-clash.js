@@ -1653,8 +1653,10 @@ export function urlsToClashProxies(urls, options = {}) {
                 proxy.name = `${proxy.metadata.flag} ${proxy.name}`;
             }
 
-            if (isVirtualInfoProxy(proxy)) return proxy;
-            if (isLocalProxyEndpoint(proxy)) return null;
+            const virtual = isVirtualInfoProxy(proxy);
+            if (!virtual && isLocalProxyEndpoint(proxy)) return null;
+            options.onSourceProxy?.(proxy, index);
+            if (virtual) return proxy;
             if (options.clashOutput) options.onClashNode?.(original ? 'yaml' : 'uri');
             return proxy;
         })

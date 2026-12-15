@@ -29,12 +29,20 @@ export async function fetchSubscriptionNodes(
     fetchProxy = null,
     skipCertVerify = false,
     plusAsSpace = false,
-    enableNodeCache = false
+    enableNodeCache = false,
+    uploadContent
 ) {
     // 自动检测调试 Token
     const shouldDebug = debug || (url && url.includes('b0b422857bb46aba65da8234c84f38c6'));
 
     try {
+        if (typeof uploadContent === 'string') {
+            const nodes = parseNodeList(uploadContent, { preserveClash: true, plusAsSpace });
+            return {
+                subscriptionName, url, success: true, error: null,
+                nodes: excludeRules ? applyExcludeRulesToNodes(nodes, excludeRules) : nodes,
+            };
+        }
         const effectiveUserAgent =
             customUserAgent && customUserAgent.trim() !== '' ? customUserAgent : userAgent;
 

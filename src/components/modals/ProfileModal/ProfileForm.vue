@@ -10,6 +10,7 @@
     const { t } = useI18n();
 
     const props = defineProps({
+        selectedSources: { type: Array, default: () => [] },
         localProfile: {
             type: Object,
             required: true,
@@ -51,8 +52,13 @@
         return asset ? asset.name : url ? t('profileModal.customUrl') : t('profileModal.notSet');
     });
 
+    const sourceMode = computed(() =>
+        ['original', 'merge'].includes(props.localProfile.transformConfigMode)
+    );
     const transformModeOptions = [
         { value: 'global', label: t('profileModal.followGlobalSettings') },
+        { value: 'original', label: t('profileModal.original') },
+        { value: 'merge', label: t('profileModal.merge') },
         { value: 'preset', label: t('profileModal.selectPreset') },
         { value: 'custom', label: t('profileModal.customTemplateUrl') },
         { value: 'custom_template', label: t('profileModal.customTemplate') },
@@ -271,7 +277,7 @@
                             </option>
                         </select>
                         <p
-                            v-if="isExternalEngine"
+                            v-if="isExternalEngine && !sourceMode"
                             class="mt-1 text-[10px] leading-relaxed text-amber-600 dark:text-amber-400"
                         >
                             {{ t('profileModal.externalEngineHint') }}
@@ -328,9 +334,42 @@
                         </div>
                     </div>
 
+                    <div v-if="sourceMode" class="sm:col-span-2 space-y-2">
+                        <label
+                            for="primary-sub"
+                            class="text-xs font-medium text-gray-600 dark:text-gray-300"
+                        >
+                            {{ t('profileModal.primary') }}
+                        </label>
+                        <select
+                            id="primary-sub"
+                            v-model="localProfile.primarySubscriptionId"
+                            :disabled="!selectedSources.length"
+                            class="block w-full px-3 py-2 bg-white dark:bg-gray-700 border border-gray-300 dark:border-gray-600 misub-radius-md text-sm dark:text-white"
+                        >
+                            <option v-if="!selectedSources.length" value="">
+                                {{ t('profileModal.chooseSource') }}
+                            </option>
+                            <option v-for="sub in selectedSources" :key="sub.id" :value="sub.id">
+                                {{ sub.name || sub.id }}
+                            </option>
+                        </select>
+                        <p class="text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+                            {{
+                                t(
+                                    localProfile.transformConfigMode === 'merge'
+                                        ? 'profileModal.mergeHelp'
+                                        : 'profileModal.originalHelp'
+                                )
+                            }}
+                            {{ t('profileModal.sourceHelp') }}
+                        </p>
+                    </div>
+
                     <!-- 规则配置选择器 -->
                     <div
                         v-if="
+                            !sourceMode &&
                             localProfile.transformConfigMode !== 'global' &&
                             localProfile.transformConfigMode !== 'builtin'
                         "

@@ -1,4 +1,6 @@
 <script setup>
+    import { isUploadedSubscription } from '../../../shared/subscription-source.js';
+
     import { computed, ref } from 'vue';
     import { formatBytes } from '../../lib/utils.js';
     import { inferAirportRootDomain } from '../../utils/airport-domain.js';
@@ -39,7 +41,8 @@
         return 'unknown';
     };
 
-    const protocol = computed(() => getProtocol(props.misub.url));
+    const uploaded = computed(() => isUploadedSubscription(props.misub));
+    const protocol = computed(() => uploaded.value ? 'clash' : getProtocol(props.misub.url));
 
     // 机场自报名称（订阅响应头的 Profile-Title / Content-Disposition），仅用于展示提示
     const detectedName = computed(() => {
@@ -316,6 +319,7 @@
                         </svg>
                     </button>
                     <button
+                        v-if="!uploaded"
                         @click.stop="emit('qrcode')"
                         class="p-2.5 rounded-full hover:bg-primary-50 dark:hover:bg-white/10 text-gray-500 dark:text-gray-400 hover:text-primary-500 transition-colors min-w-[44px] min-h-[44px] lg:min-w-0 lg:min-h-0 flex items-center justify-center"
                         :title="t('actions.showQrCode')"
@@ -387,7 +391,7 @@
             </div>
 
             <!-- URL Display -->
-            <div class="relative mb-4">
+            <div v-if="!uploaded" class="relative mb-4">
                 <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
                     <svg
                         class="h-3.5 w-3.5 text-gray-500 dark:text-gray-400"
@@ -461,6 +465,7 @@
 
                 <div class="flex items-center gap-3">
                     <button
+                        v-if="!uploaded"
                         @click.stop="emit('update')"
                         :disabled="misub.isUpdating"
                         class="p-1.5 rounded-full hover:bg-primary-50 dark:hover:bg-white/10 text-gray-500 dark:text-gray-400 hover:text-primary-500 transition-colors disabled:opacity-50 touch-target"

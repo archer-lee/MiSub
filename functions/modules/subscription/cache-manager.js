@@ -47,6 +47,7 @@ export async function resolveNodeListWithCache({
     context,
     targetMisubsCount,
     expectedNodeCount = 0,
+    requireClashSource,
     legacyCacheKey,
 }) {
     const { data: cachedData, status: cacheStatus } = forceRefresh
@@ -54,6 +55,7 @@ export async function resolveNodeListWithCache({
         : await getCache(storageAdapter, cacheKey);
 
     let combinedNodeList;
+    let clashConfigs;
     let clashNodeConfigs;
     let clashSourceWarnings;
     let cacheHeaders = {};
@@ -62,7 +64,7 @@ export async function resolveNodeListWithCache({
         (isCacheFarBelowExpected(cachedData, expectedNodeCount) ||
             isLikelyPartialAggregateNodeList(cachedData.nodes));
     const canUseCachedData =
-        cachedData && hasUsableCachedNodes(cachedData) && !cacheLooksIncomplete;
+        cachedData && (!requireClashSource || Object.hasOwn(cachedData.clashConfigs || {}, requireClashSource)) && hasUsableCachedNodes(cachedData) && !cacheLooksIncomplete;
 
     if (cacheLooksIncomplete) {
         console.warn(
@@ -73,6 +75,7 @@ export async function resolveNodeListWithCache({
     if (cacheStatus === 'fresh' && canUseCachedData) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
+        clashConfigs = cachedData.clashConfigs;
         clashNodeConfigs = cachedData.clashNodeConfigs;
         clashSourceWarnings = cachedData.clashSourceWarnings;
         cacheHeaders = createCacheHeaders('HIT', cachedNodeCount);
@@ -80,6 +83,7 @@ export async function resolveNodeListWithCache({
     } else if (canUseCachedData && (cacheStatus === 'stale' || cacheStatus === 'expired')) {
         const cachedNodeCount = countCachedNodes(cachedData);
         combinedNodeList = cachedData.nodes;
+        clashConfigs = cachedData.clashConfigs;
         clashNodeConfigs = cachedData.clashNodeConfigs;
         clashSourceWarnings = cachedData.clashSourceWarnings;
         cacheHeaders = createCacheHeaders('REFRESHING', cachedNodeCount);
@@ -93,6 +97,7 @@ export async function resolveNodeListWithCache({
         populateCachedStats(context, cachedNodeCount, targetMisubsCount);
     } else {
         combinedNodeList = await refreshNodes(false);
+        clashConfigs = context?.clashConfigs;
         clashNodeConfigs = context?.clashNodeConfigs;
         clashSourceWarnings = context?.clashSourceWarnings;
         const freshCount = countCachedNodes({ nodes: combinedNodeList });
@@ -130,6 +135,7 @@ export async function resolveNodeListWithCache({
         combinedNodeList,
         cacheHeaders,
         cacheStatus,
+        ...(clashConfigs && { clashConfigs }),
         ...(clashNodeConfigs && { clashNodeConfigs }),
         ...(clashSourceWarnings && { clashSourceWarnings }),
     };
