@@ -545,7 +545,7 @@ export function parseNodeList(content, options = {}) {
 
             const result = {
                 ...(entry.clashProxy && {
-                    clashProxy: ss2022Warning?.type === 'ss2022_auto_fixed'
+                    clashProxy: !options.sourceMode && ss2022Warning?.type === 'ss2022_auto_fixed'
                         ? { ...entry.clashProxy, cipher: ss2022Warning.fixedCipher }
                         : entry.clashProxy,
                 }),

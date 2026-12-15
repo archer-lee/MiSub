@@ -162,7 +162,7 @@ export const messages = {
             chooseSource: '请先在下方选择订阅源',
             originalHelp: '使用主订阅的配置，其他来源只添加节点。',
             mergeHelp: '按所选顺序补充配置，同名策略组、规则集和冲突项以主订阅为准。',
-            sourceHelp: '本地生成，仅适用于 Clash 输出。主订阅须提供 YAML。请确认来源可信，配置中的凭据也会随订阅分享。',
+            sourceHelp: '保留节点原名和参数，仅在重名时加编号。仅适用于本地生成的 Clash 输出。主订阅须提供 YAML。请确认来源可信，配置中的凭据也会随订阅分享。',
             followGlobalScheme: '跟随全局方案',
             externalEngineHint:
                 '第三方后端不支持 MiSub 内置规则源、内置模板和本地 custom: 模板，请选择预设远程模板或自定义 URL。',
@@ -1937,7 +1937,7 @@ export const messages = {
             chooseSource: '请先在下方选择订阅源',
             originalHelp: '使用主订阅的配置，其他来源只添加节点。',
             mergeHelp: '按所选顺序补充配置，同名策略组、规则集和冲突项以主订阅为准。',
-            sourceHelp: '本地生成，仅适用于 Clash 输出。主订阅须提供 YAML。请确认来源可信，配置中的凭据也会随订阅分享。',
+            sourceHelp: '保留节点原名和参数，仅在重名时加编号。仅适用于本地生成的 Clash 输出。主订阅须提供 YAML。请确认来源可信，配置中的凭据也会随订阅分享。',
             followGlobalScheme: '跟随全局方案',
             externalEngineHint:
                 '第三方后端不支持 MiSub 内置规则源、内置模板和本地 custom: 模板，请选择预设远程模板或自定义 URL。',
@@ -2009,7 +2009,7 @@ export const messages = {
             chooseSource: 'Select a subscription below first',
             originalHelp: 'Use the primary configuration and add only nodes from other sources.',
             mergeHelp: 'Fill missing settings in selection order. The primary source wins conflicts, including named groups and providers.',
-            sourceHelp: 'Rendered locally for Clash only. The primary must supply YAML. Use trusted sources only. Embedded credentials are shared with subscribers.',
+            sourceHelp: 'Keeps node names and settings, numbering only name conflicts. Rendered locally for Clash only. The primary must supply YAML. Use trusted sources only. Embedded credentials are shared with subscribers.',
             followGlobalScheme: 'Follow global scheme',
             externalEngineHint:
                 'External backend does not support MiSub built-in sources/templates or local custom: templates. Choose a remote preset or custom URL.',

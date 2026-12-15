@@ -634,6 +634,11 @@ export async function generateCombinedNodeList(
     debug = false,
     skipCertVerify = false
 ) {
+    const sourceMode = profilePrefixSettings?.sourceMode === true;
+    const applicableOperators = (operators) => sourceMode
+        ? operators.filter((op) => ['filter', 'sort', 'dedup'].includes(op.type))
+        : operators;
+
     // 判断是否启用手动节点前缀
     const shouldPrependManualNodes = profilePrefixSettings?.enableManualNodes ?? true;
 
@@ -668,8 +673,8 @@ export async function generateCombinedNodeList(
 
     // [重要] 当智能重命名模板启用时，跳过前缀添加，因为智能重命名会完全覆盖节点名称
     // 用户可以在模板中使用 {name} 变量来保留原始信息
-    const skipPrefixDueToRenaming =
-        nodeTransformConfig?.enabled && nodeTransformConfig?.rename?.template?.enabled;
+    const skipPrefixDueToRenaming = sourceMode ||
+        (nodeTransformConfig?.enabled && nodeTransformConfig?.rename?.template?.enabled);
 
     // --- 阶段 1: 数据准备与手动节点处理 ---
 
@@ -689,6 +694,7 @@ export async function generateCombinedNodeList(
             subOperators = ensureArray(subSource.nodeTransform.operators);
         }
 
+        subOperators = applicableOperators(subOperators);
         if (subOperators.length > 0) {
             currentNodes = await runOperatorChain(currentNodes, subOperators, {
                 subName: subSource?.name,
@@ -774,6 +780,7 @@ export async function generateCombinedNodeList(
         const preferClash = profilePrefixSettings?.preferClashSource === true;
         let clashConfig;
         const parserOptions = {
+            sourceMode,
             preserveClash: profilePrefixSettings?.preserveClash === true,
             ...(preferClash && {
                 onClashWarning,
@@ -960,7 +967,7 @@ export async function generateCombinedNodeList(
         return true;
     });
 
-    if (!shouldKeepEmoji) {
+    if (!sourceMode && !shouldKeepEmoji) {
         currentLines = currentLines.map((node) => mapNodeUrl(node, removeFlagEmoji));
     }
 
@@ -986,6 +993,7 @@ export async function generateCombinedNodeList(
     }
 
     // 2.1 执行 Workflow 链式处理 (算子操作)
+    activeOperators = applicableOperators(activeOperators);
     if (activeOperators.length > 0) {
         currentLines = await runOperatorChain(currentLines, activeOperators, {
             subName: profilePrefixSettings?.name,
@@ -1007,10 +1015,10 @@ export async function generateCombinedNodeList(
     // --- 阶段 3: 后置格式化与增强 (Post-Formatting & Enhancement) ---
 
     // 3.1 YAML 兼容性净化
-    currentLines = currentLines.map((node) => mapNodeUrl(node, sanitizeNodeForYaml));
+    if (!sourceMode) currentLines = currentLines.map((node) => mapNodeUrl(node, sanitizeNodeForYaml));
 
     // 3.2 最终智能化补齐 (Flag Emoji)
-    const finalLines = shouldKeepEmoji
+    const finalLines = !sourceMode && shouldKeepEmoji
         ? currentLines.map((node) => mapNodeUrl(node, addFlagEmoji))
         : currentLines;
 

@@ -19,6 +19,7 @@ import {
 import { createDisguiseResponse } from '../disguise-page.js';
 import {
     CLASH_SOURCE_CACHE_VARIANT,
+    ORIGINAL_CONFIG_CACHE_VARIANT,
     generateCacheKey,
     setCache,
     isSuspiciousNodeCountDrop,
@@ -868,7 +869,7 @@ export async function handleMisubRequest(context) {
     const cacheIdentifier = profileIdentifier || token;
     const legacyCacheKey = generateCacheKey(cacheType, cacheIdentifier);
     const cacheKey = preferClashSource
-        ? generateCacheKey(cacheType, cacheIdentifier, CLASH_SOURCE_CACHE_VARIANT)
+        ? generateCacheKey(cacheType, cacheIdentifier, sourceMode ? ORIGINAL_CONFIG_CACHE_VARIANT : CLASH_SOURCE_CACHE_VARIANT)
         : legacyCacheKey;
 
     // 检查是否强制刷新（通过 URL 参数）

@@ -18,7 +18,7 @@ dns:
   enable: false
   nameserver: [1.1.1.1]
 proxies:
-  - { name: A, type: trojan, password: sample, server: a.example.org, port: 443 }
+  - { name: A, type: trojan, password: sample, server: a.example.org, port: 443, udp: false, skip-cert-verify: false, alpn: [h2] }
 proxy-groups:
   - { name: Select, type: select, proxies: [A, DIRECT] }
 rules:
@@ -85,19 +85,27 @@ it.each(['kv', 'd1'])(
             await storage.put('worker_settings_v1', {
                 storageType: type,
                 profileToken: 'access',
-                enableFlagEmoji: false,
+                enableFlagEmoji: true,
+                builtinSkipCertVerify: true,
                 enableTrafficNode: false,
-                defaultPrefixSettings: { enableSubscriptions: false },
+                defaultPrefixSettings: { enableSubscriptions: true },
                 subconverter: { engineMode: 'external' },
             });
             await storage.putAllSubscriptions([
                 {
                     id: 'remote',
+                    name: 'Airport',
                     enabled: true,
                     enableNodeCache: true,
                     url: 'https://upstream.example/sub',
                 },
-                { id: 'file', enabled: true, url: 'upload://file', uploadContent: other },
+                {
+                    id: 'file',
+                    name: 'Local',
+                    enabled: true,
+                    url: 'upload://file',
+                    uploadContent: other,
+                },
             ]);
             await storage.putAllProfiles(
                 ['merge', 'original', 'missing', 'local'].map((id) => ({
@@ -127,7 +135,7 @@ it.each(['kv', 'd1'])(
                 await Promise.all(jobs);
                 return response;
             };
-            const fresh = await request('merge');
+            const fresh = await request('merge', '&rename=A@Changed&udp=true&scv=true&tfo=true');
             const content = await fresh.text();
             expect(fresh.status, content).toBe(200);
             const result = yaml.load(content);
@@ -146,13 +154,16 @@ it.each(['kv', 'd1'])(
                 ],
                 rules: ['DOMAIN,one.example.org,A', 'DOMAIN,two.example.org,A (2)', 'MATCH,Select'],
             });
-            expect(result.proxies.map((p) => p.name)).toEqual(['A (2)', 'A']);
+            expect(result.proxies).toEqual([
+                { ...yaml.load(other).proxies[0], name: 'A (2)' },
+                yaml.load(main).proxies[0],
+            ]);
             expect(await (await request('merge')).text()).toBe(content);
             expect(upstream).toHaveBeenCalledTimes(1);
             const original = yaml.load(await (await request('original')).text());
             expect(original.rules).toEqual(yaml.load(main).rules);
             expect(original.dns).toEqual(yaml.load(main).dns);
-            expect(original.proxies).toHaveLength(2);
+            expect(original.proxies).toEqual(result.proxies);
             expect((await request('missing')).status).toBe(422);
             expect(yaml.load(await (await request('local')).text())['mixed-port']).toBe(7899);
             upstream.mockImplementation(async () => new Response('', { status: 403 }));
@@ -179,7 +190,7 @@ it.each(['kv', 'd1'])(
     20000
 );
 
-it('keeps providers atomic, rewrites renamed targets and removes filtered node references', () => {
+it('keeps providers atomic, ignores URI renames and removes filtered node references', () => {
     const primary = {
         'rule-providers': { shared: { type: 'http', url: 'https://primary.example/rules' } },
         'proxy-groups': [{ name: 'Choice', type: 'select', proxies: ['A', 'B'] }],
@@ -208,11 +219,48 @@ it('keeps providers atomic, rewrites renamed targets and removes filtered node r
         shared: primary['rule-providers'].shared,
         extra: secondary['rule-providers'].extra,
     });
-    expect(result['proxy-groups'][0].proxies).toEqual(['Renamed']);
+    expect(result['proxy-groups'][0].proxies).toEqual(['A']);
     expect(result.rules).toEqual([
-        'IP-CIDR,192.0.2.0/24,Renamed,no-resolve',
+        'IP-CIDR,192.0.2.0/24,A,no-resolve',
         'RULE-SET,extra,DIRECT',
         'MATCH,Choice',
     ]);
     expect(primary['proxy-groups'][0].proxies).toEqual(['A', 'B']);
+});
+
+it.each([false, true])('keeps original names, suffixes and metadata with merge=%s', (merge) => {
+    const name = '🇭🇰 Hong Kong + 01';
+    const names = [name, name, `${name} (2)`];
+    const nodes = names.map((name, i) => ({
+        ...yaml.load(main).proxies[0],
+        name,
+        metadata: { note: 'original' },
+        server: `node${i}.example.org`,
+    }));
+    const output = renderSourceClashConfig(
+        nodes.map(() => 'trojan://sample@a.example.org:443#Other').join('\n'),
+        {
+            sourceClash: {
+                merge,
+                sources: [
+                    { id: 'primary', names: names.slice(1), config: {} },
+                    { id: 'extra', names: [name], config: {} },
+                ],
+            },
+            clashNodeConfigs: nodes.map((proxy, i) => ({
+                proxy,
+                sourceId: i ? 'primary' : 'extra',
+            })),
+            enableUdp: true,
+            skipCertVerify: true,
+            enableTfo: true,
+            addFlagEmoji: true,
+        }
+    );
+    expect(yaml.load(output).proxies).toEqual([
+        { ...nodes[0], name: `${name} (3)` },
+        nodes[1],
+        nodes[2],
+    ]);
+    expect(nodes[0].name).toBe(name);
 });

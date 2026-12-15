@@ -1,6 +1,6 @@
 import yaml from 'js-yaml';
 import { urlsToClashOutputProxies } from '../../utils/url-to-clash.js';
-import { splitSubscriptionNodeLines } from '../../utils/clash-proxy.js';
+import { normalizeWireGuardForClash, splitSubscriptionNodeLines } from '../../utils/clash-proxy.js';
 
 const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isFinal = (rule) => /^(MATCH|FINAL)\s*,/i.test(rule.trim());
@@ -69,13 +69,26 @@ export function renderSourceClashConfig(nodeList, options) {
     const renamed = new Map();
     const entries = [];
     const ranks = new Map(sources.map(({ id }, i) => [id, i]));
-    urlsToClashOutputProxies(urls, {
-        ...options,
-        onSourceProxy(proxy, index) {
-            const entry = options.clashNodeConfigs?.[index];
-            entries.push({ proxy, entry, index });
-        },
+    // The URI is only an operator transport. A validated YAML node already has
+    // its original name, metadata and protocol settings, including explicit false.
+    urls.forEach((url, index) => {
+        const entry = options.clashNodeConfigs?.[index];
+        let proxy;
+        if (entry?.proxy) {
+            proxy = normalizeWireGuardForClash({ ...entry.proxy }, options);
+            if (proxy) options.onClashNode?.('yaml');
+        } else {
+            [proxy] = urlsToClashOutputProxies([url], {
+                addFlagEmoji: false,
+                onClashWarning: options.onClashWarning,
+                onClashNode: options.onClashNode,
+            });
+            if (proxy) delete proxy.metadata;
+        }
+        if (proxy) entries.push({ proxy, entry, index });
     });
+    // A generated suffix must never steal another node's original name.
+    const reserved = new Set(entries.map(({ proxy }) => proxy.name));
     entries.sort(
         (a, b) =>
             (ranks.get(a.entry?.sourceId) ?? Infinity) - (ranks.get(b.entry?.sourceId) ?? Infinity)
@@ -83,12 +96,16 @@ export function renderSourceClashConfig(nodeList, options) {
     for (const { proxy, entry } of entries) {
         const base = proxy.name;
         let suffix = 2;
-        while (names.has(proxy.name)) proxy.name = `${base} (${suffix++})`;
+        if (names.has(base)) {
+            do {
+                proxy.name = `${base} (${suffix++})`;
+            } while (names.has(proxy.name) || reserved.has(proxy.name));
+        }
         names.add(proxy.name);
-        delete proxy.metadata;
         if (entry) {
             if (!renamed.has(entry.sourceId)) renamed.set(entry.sourceId, new Map());
-            renamed.get(entry.sourceId).set(entry.proxy.name, proxy.name);
+            const mapping = renamed.get(entry.sourceId);
+            if (!mapping.has(entry.proxy.name)) mapping.set(entry.proxy.name, proxy.name);
         }
     }
     for (const { proxy } of entries.sort((a, b) => a.index - b.index)) proxies.push(proxy);

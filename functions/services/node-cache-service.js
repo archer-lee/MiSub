@@ -46,6 +46,7 @@ export function isLikelyPartialAggregateNodeList(nodes) {
 
 // Version the negotiated Clash responses separately from generic URI responses.
 export const CLASH_SOURCE_CACHE_VARIANT = 'clash-v2';
+export const ORIGINAL_CONFIG_CACHE_VARIANT = 'clash-original-v1';
 
 /**
  * 生成缓存键
@@ -325,7 +326,7 @@ export async function invalidateCaches(storageAdapter, profileIds = [], token = 
     if (token) identifiers.push(['token', token]);
 
     for (const [type, id] of identifiers) {
-        for (const variant of [undefined, CLASH_SOURCE_CACHE_VARIANT]) {
+        for (const variant of [undefined, CLASH_SOURCE_CACHE_VARIANT, ORIGINAL_CONFIG_CACHE_VARIANT]) {
             if (await clearCache(storageAdapter, generateCacheKey(type, id, variant))) {
                 clearedCount++;
             }
